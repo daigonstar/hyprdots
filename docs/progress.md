@@ -21,6 +21,7 @@ How a new Rust program fits in, following Notes (`.config/hypr/notes/rs`):
 | Feature | Replaces | Bind (id) | Status |
 |---|---|---|---|
 | Emoji picker | rofimoji + wtype (`scripts/emoji.sh`) | `SUPER + period` (`emoji`) | **Built** (`.config/hypr/emoji`). 15 tests, CI job `emoji-rust`. Checked on the desktop: opens, themed, search, arrow keys, Escape, toggle. Checked: a pick reaches the clipboard and pastes into the Claude app. Not yet checked by hand: typing into a terminal, Shift+Enter copy, touch mode |
+| Updates window | `ghostty -e paru -Syu && flatpak update` (bar's update icon) | waybar `custom/updates` click | **Built** (`.config/hypr/updates`). 12 tests, CI job `updates-rust`. Checked on the desktop with stubbed sudo/paru/flatpak: list, password prompt opens the terminal, progress through pacman, AUR build and Flatpak, restart button after a kernel. Not yet checked by hand: a real update, Schedule pop-over, a timer firing, touch mode |
 | Clipboard history window | `clipvault list \| rofi -dmenu` | `SUPER + CTRL + C` (`clipboard`) | Not started. clipvault stays the store, and this is a window over it |
 
 ## Log
@@ -29,3 +30,8 @@ How a new Rust program fits in, following Notes (`.config/hypr/notes/rs`):
   characterisation tests. Then the full migration was shelved for the policy above.
 - 2026-11-12: emoji picker in Rust (gtk4-rs + layer-shell). `scripts/emoji.sh` prefers it and falls back to rofimoji;
   installer and `update.sh` run `emoji/build.sh`.
+- 2026-12-05: Updates window in Rust (gtk4-rs + vte4, a normal window, not layer-shell). Lists checkupdates, paru -Qua and
+  Flatpak; Update now runs `sudo pacman -Syu --noconfirm`, then `paru -Sua` (its questions left on), then
+  `flatpak update -y` in a pty shown in a Terminal drop-down, read for the progress bar. Schedule is a one-off user
+  timer in ~/.local/share/systemd/user that opens the window with `--start`. `updates/updates.sh` falls back to the old
+  terminal command; installer and `update.sh` run `updates/build.sh`.

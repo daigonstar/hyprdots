@@ -213,7 +213,7 @@
             "return-type": "json",
             "interval": 1800,
             "signal": 8,
-            "on-click": "ghostty -e bash -c 'paru -Syu && flatpak update; pkill -RTMIN+8 waybar; read -rp \"Done. Press Enter to close.\"'"
+            "on-click": "~/.config/hypr/updates/updates.sh"
         },
 
         "group/workspaces": {

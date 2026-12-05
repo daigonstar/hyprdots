@@ -552,6 +552,9 @@ run_cmd "\"$DOTFILES_DIR/hypr/notes/build.sh\"" || log "WARN" "Could not build N
 # The emoji picker (Super+.) in Rust. Until it is built, or if the build fails, Super+. opens rofimoji
 echo "😀 Building the emoji picker..."
 run_cmd "\"$DOTFILES_DIR/hypr/emoji/build.sh\"" || log "WARN" "Could not build the emoji picker; Super+. uses rofimoji. Run ~/.config/hypr/emoji/build.sh to try again"
+# The Updates window (the update icon on the bar) in Rust. Until it is built, or if the build fails, the icon opens a terminal
+echo "🔄 Building the Updates window..."
+run_cmd "\"$DOTFILES_DIR/hypr/updates/build.sh\"" || log "WARN" "Could not build the Updates window; the update icon opens a terminal. Run ~/.config/hypr/updates/build.sh to try again"
 
 # Thunar's "Open Terminal Here" needs a stand-in for xfce4-mime-helper (installed into ~/.local/bin)
 # and to know which terminal to open; hypr-settings re-runs this when the terminal is changed

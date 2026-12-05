@@ -1,0 +1,199 @@
+//! What is waiting to be updated: official packages (checkupdates, which reads a copy of the databases and needs no
+//! root), AUR packages (paru -Qua) and Flatpak apps. The same three sources as waybar/scripts/updates.sh.
+
+use std::process::Command;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Source {
+    Official,
+    Aur,
+    Flatpak,
+}
+
+impl Source {
+    pub const ALL: [Source; 3] = [Source::Official, Source::Aur, Source::Flatpak];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Source::Official => "Official packages",
+            Source::Aur => "AUR",
+            Source::Flatpak => "Flatpak apps",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Update {
+    pub source: Source,
+    pub name: String,
+    pub old: String,
+    pub new: String,
+}
+
+impl Update {
+    /// Updated, it takes a restart to be in use (the same list as assistant/agent_monitor.py, plus the Surface kernel).
+    pub fn needs_restart(&self) -> bool {
+        self.source != Source::Flatpak && is_core(&self.name)
+    }
+}
+
+pub fn is_core(name: &str) -> bool {
+    const CORE: [&str; 11] = [
+        "linux",
+        "linux-lts",
+        "linux-zen",
+        "linux-hardened",
+        "linux-surface",
+        "linux-firmware",
+        "mesa",
+        "systemd",
+        "glibc",
+        "hyprland",
+        "nvidia",
+    ];
+    CORE.contains(&name) || name.starts_with("nvidia-") || name.starts_with("linux-firmware-")
+}
+
+#[derive(Default, Debug)]
+pub struct Check {
+    pub updates: Vec<Update>,
+    /// One line per source that could not be read
+    pub errors: Vec<String>,
+}
+
+impl Check {
+    pub fn count(&self, source: Source) -> usize {
+        self.updates.iter().filter(|u| u.source == source).count()
+    }
+}
+
+/// Runs the three checks. Blocks for as long as they take (checkupdates syncs a copy of the databases).
+pub fn run() -> Check {
+    let mut check = Check::default();
+    match output("checkupdates", &[]) {
+        Ok((0, out)) => check.updates.extend(parse_arrows(&out, Source::Official)),
+        Ok((2, _)) => {}
+        Ok((_, err)) => check.errors.push(format!("Official packages: {}", last_line(&err, "checkupdates failed"))),
+        Err(e) => check.errors.push(format!("Official packages: {e} (needs pacman-contrib)")),
+    }
+    if which("paru") {
+        match output("paru", &["-Qua"]) {
+            Ok((0, out)) => check.updates.extend(parse_arrows(&out, Source::Aur)),
+            Ok((1, _)) => {} // nothing pending
+            Ok((_, err)) => check.errors.push(format!("AUR: {}", last_line(&err, "paru -Qua failed"))),
+            Err(e) => check.errors.push(format!("AUR: {e}")),
+        }
+    }
+    if which("flatpak") {
+        let updates = output("flatpak", &["remote-ls", "--updates", "--columns=name,application,version,branch"]);
+        match updates {
+            Ok((0, out)) => {
+                let installed = output("flatpak", &["list", "--columns=application,version,branch"])
+                    .map(|(_, o)| o)
+                    .unwrap_or_default();
+                check.updates.extend(parse_flatpak(&out, &installed));
+            }
+            Ok((_, err)) => check.errors.push(format!("Flatpak: {}", last_line(&err, "flatpak remote-ls failed"))),
+            Err(e) => check.errors.push(format!("Flatpak: {e}")),
+        }
+    }
+    check
+}
+
+/// `name old -> new` lines, from checkupdates and paru -Qua (paru adds `[ignored]` to packages it will skip).
+pub fn parse_arrows(text: &str, source: Source) -> Vec<Update> {
+    text.lines()
+        .filter(|l| !l.contains("[ignored]"))
+        .filter_map(|l| {
+            let mut words = l.split_whitespace();
+            let (name, old, arrow, new) = (words.next()?, words.next()?, words.next()?, words.next()?);
+            (arrow == "->").then(|| Update { source, name: name.into(), old: old.into(), new: new.into() })
+        })
+        .collect()
+}
+
+/// `flatpak remote-ls --updates` (name, application, version, branch) against `flatpak list` (application, version,
+/// branch), tab separated. Runtimes often have no version, so the branch stands in.
+pub fn parse_flatpak(updates: &str, installed: &str) -> Vec<Update> {
+    let old_of = |app: &str| {
+        installed.lines().map(|l| l.split('\t').collect::<Vec<_>>()).find(|c| c.first() == Some(&app)).map(|c| {
+            let version = c.get(1).copied().unwrap_or("").trim();
+            if version.is_empty() { c.get(2).copied().unwrap_or("").trim().to_string() } else { version.to_string() }
+        })
+    };
+    updates
+        .lines()
+        .filter_map(|l| {
+            let c: Vec<&str> = l.split('\t').map(str::trim).collect();
+            let app = *c.get(1).filter(|a| !a.is_empty())?;
+            let name = c.first().filter(|n| !n.is_empty()).copied().unwrap_or(app);
+            let version = c.get(2).copied().unwrap_or("");
+            let new = if version.is_empty() { c.get(3).copied().unwrap_or("") } else { version };
+            Some(Update {
+                source: Source::Flatpak,
+                name: name.into(),
+                old: old_of(app).unwrap_or_default(),
+                new: new.into(),
+            })
+        })
+        .collect()
+}
+
+fn which(program: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(program).is_file()))
+}
+
+/// Exit code and stdout, or stderr when it failed
+fn output(program: &str, args: &[&str]) -> Result<(i32, String), String> {
+    let out = Command::new(program)
+        .args(args)
+        .env_remove("LD_PRELOAD")
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|e| format!("could not run {program}: {e}"))?;
+    let code = out.status.code().unwrap_or(-1);
+    let text = if code == 0 { &out.stdout } else { &out.stderr };
+    Ok((code, String::from_utf8_lossy(text).into_owned()))
+}
+
+fn last_line(text: &str, fallback: &str) -> String {
+    text.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or(fallback).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arrows() {
+        let got = parse_arrows(
+            "linux 6.12.1-1 -> 6.12.2-1\nzen-browser-bin 1.0-1 -> 1.1-1 [ignored]\nbad line\n",
+            Source::Aur,
+        );
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].name.as_str(), got[0].old.as_str(), got[0].new.as_str()), ("linux", "6.12.1-1", "6.12.2-1"));
+        assert!(got[0].needs_restart());
+    }
+
+    #[test]
+    fn flatpak_versions_and_branches() {
+        let updates =
+            "Firefox\torg.mozilla.firefox\t135.0\tstable\nMesa\torg.freedesktop.Platform.GL.default\t\t24.08\n";
+        let installed = "org.mozilla.firefox\t134.0\tstable\norg.freedesktop.Platform.GL.default\t\t24.08\n";
+        let got = parse_flatpak(updates, installed);
+        assert_eq!(got.len(), 2);
+        assert_eq!((got[0].name.as_str(), got[0].old.as_str(), got[0].new.as_str()), ("Firefox", "134.0", "135.0"));
+        assert_eq!((got[1].old.as_str(), got[1].new.as_str()), ("24.08", "24.08"));
+        assert!(!got[1].needs_restart(), "a Flatpak runtime called mesa is not the system's");
+    }
+
+    #[test]
+    fn core_packages() {
+        for name in ["linux", "linux-surface", "nvidia-open", "linux-firmware-intel", "glibc"] {
+            assert!(is_core(name), "{name}");
+        }
+        for name in ["linux-api-headers", "firefox", "mesa-utils"] {
+            assert!(!is_core(name), "{name}");
+        }
+    }
+}

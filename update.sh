@@ -234,6 +234,8 @@ main() {
   [[ -f "$repo_root/.config/hypr/notes/build.sh" ]] && { bash "$repo_root/.config/hypr/notes/build.sh" || true; }
   # The emoji picker in Rust, the same way; rofimoji stands in if it fails
   [[ -f "$repo_root/.config/hypr/emoji/build.sh" ]] && { bash "$repo_root/.config/hypr/emoji/build.sh" || true; }
+  # The Updates window in Rust, the same way; the update icon opens a terminal if it fails
+  [[ -f "$repo_root/.config/hypr/updates/build.sh" ]] && { bash "$repo_root/.config/hypr/updates/build.sh" || true; }
   apply_symlinks
   install_missing_gpu_drivers
   update_power_service

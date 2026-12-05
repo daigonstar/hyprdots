@@ -117,6 +117,26 @@ jobs:
           ~/.local/lib/hyprdots/hyprdots-emoji --version
           .config/hypr/emoji/build.sh | grep -q "up to date"
 
+  updates-rust:
+    name: Updates window (Rust) builds and passes its tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: archlinux:latest   # the same GTK 4 and VTE as the desktop
+    steps:
+      - run: pacman -Syu --noconfirm --needed git rust gcc pkgconf gtk4 vte4
+      - uses: actions/checkout@v4
+      - name: Tests, formatting and lints
+        working-directory: .config/hypr/updates/rs
+        run: |
+          cargo test --release --locked
+          cargo fmt --check
+          cargo clippy --release --locked --all-targets -- -D warnings
+      - name: The build script builds and installs it, and the second run sees nothing changed
+        run: |
+          .config/hypr/updates/build.sh
+          ~/.local/lib/hyprdots/hyprdots-updates --version
+          .config/hypr/updates/build.sh | grep -q "up to date"
+
   installer:
     name: Installer dry run
     runs-on: ubuntu-latest

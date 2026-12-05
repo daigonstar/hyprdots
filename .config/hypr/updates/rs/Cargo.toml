@@ -1,0 +1,17 @@
+[package]
+name = "hyprdots-updates"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+glib-unix = "0.22"
+gtk = { version = "0.11.5", package = "gtk4", features = ["v4_12"] }
+regex = "1.13.1"
+vte = { version = "0.10.0", package = "vte4", features = ["v0_76"] }
+
+[profile.release]
+# Small and quick to load: one unit, no unwinding tables, symbols stripped
+codegen-units = 1
+lto = true
+panic = "abort"
+strip = true
