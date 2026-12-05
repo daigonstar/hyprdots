@@ -1,0 +1,403 @@
+//! Reads what the update prints, as it goes to the terminal, and turns it into a progress bar: how far along it is, a
+//! line on what it is doing, and whether it is waiting for an answer (a password, a [Y/n]) in the terminal.
+//!
+//! The update script marks where each part starts and ends with an escape sequence of our own (`ESC ] 7777 ; … BEL`),
+//! which terminals ignore. Inside a part the progress comes from pacman's, makepkg's and flatpak's own output.
+
+use regex::Regex;
+use std::sync::LazyLock;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stage {
+    Repo,
+    Aur,
+    Flatpak,
+}
+
+impl Stage {
+    fn parse(name: &str) -> Option<Stage> {
+        match name {
+            "repo" => Some(Stage::Repo),
+            "aur" => Some(Stage::Aur),
+            "flatpak" => Some(Stage::Flatpak),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Stage::Repo => "repo",
+            Stage::Aur => "aur",
+            Stage::Flatpak => "flatpak",
+        }
+    }
+}
+
+/// How many updates each part has, which sets its share of the bar. AUR packages are built, so each counts for more.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Plan {
+    pub repo: usize,
+    pub aur: usize,
+    pub flatpak: usize,
+}
+
+impl Plan {
+    pub fn stages(&self) -> Vec<Stage> {
+        let mut s = Vec::new();
+        if self.repo > 0 {
+            s.push(Stage::Repo);
+        }
+        if self.aur > 0 {
+            s.push(Stage::Aur);
+        }
+        if self.flatpak > 0 {
+            s.push(Stage::Flatpak);
+        }
+        s
+    }
+
+    fn weight(&self, stage: Stage) -> f64 {
+        match stage {
+            Stage::Repo => self.repo.max(1) as f64,
+            Stage::Aur => 4.0 * self.aur.max(1) as f64,
+            Stage::Flatpak => 1.5 * self.flatpak.max(1) as f64,
+        }
+    }
+}
+
+/// The update, as a bash script for the terminal. Official packages go first with pacman's own safe answers
+/// (--noconfirm takes the default of each question, and a conflict's default is No). AUR packages are left to paru's
+/// questions, so their build files can be read before they are built, and are skipped if the official part failed:
+/// building against a half-updated system goes wrong. Flatpak apps update either way.
+pub fn script(plan: &Plan) -> String {
+    let mut s = String::from(
+        "mark() { printf '\\033]7777;%s\\007' \"$1\"; }\n\
+         title() { printf '\\033[1m==> %s\\033[0m\\n' \"$1\"; }\n\
+         failed=0\n",
+    );
+    let part = |stage: Stage, title: &str, command: &str| {
+        let name = stage.name();
+        format!(
+            "mark stage={name}; title '{title}'\n{command}\nrc=$?\nmark done={name}:$rc; echo\n\
+             [ $rc -ne 0 ] && failed=$rc\n"
+        )
+    };
+    if plan.repo > 0 {
+        s += &part(Stage::Repo, "Official packages", "sudo pacman -Syu --noconfirm");
+    }
+    if plan.aur > 0 {
+        s += &part(
+            Stage::Aur,
+            "AUR packages",
+            "if [ $failed -eq 0 ]; then paru -Sua --sudoloop; else echo 'Skipped: the official packages did not finish'; false; fi",
+        );
+    }
+    if plan.flatpak > 0 {
+        s += &part(Stage::Flatpak, "Flatpak apps", "flatpak update -y");
+    }
+    s += "echo; [ $failed -eq 0 ] && title 'All done' || title 'Finished with errors'\nexit $failed\n";
+    s
+}
+
+static MARKER: LazyLock<Regex> = LazyLock::new(|| Regex::new("\x1b\\]7777;([^\x07\x1b]*)\x07").unwrap());
+static ESCAPES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new("\x1b\\[[0-?]*[ -/]*[@-~]|\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)|\x1b[@-Z\\\\-_]|[\x00-\x08\x0b-\x1f\x7f]")
+        .unwrap()
+});
+static TOTAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*Total\s*\(\s*(\d+)/\s*(\d+)\)").unwrap());
+static STEP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\(\s*(\d+)/\s*(\d+)\)\s+(upgrading|installing|reinstalling|downgrading|removing)\s+(\S+)").unwrap()
+});
+static CHECKING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\(\s*\d+/\s*\d+\)\s+(checking|loading)\b").unwrap());
+static MAKING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^==> Making package: (\S+)").unwrap());
+static FLATPAK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(Updating|Installing)\s+(\d+)/(\d+)(?:[^\d%]*(\d+)%)?").unwrap());
+/// What a program prints when it stops for an answer: sudo's password, pacman's and paru's questions, a pager
+static PROMPT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(password[^:]*:\s*$|\[[yn]/[yn]\]\s*$|\(default=\d+\):?\s*$|==>\s*$|enter a (number|selection)[^:]*:\s*$|^:\s*$|\(END\)\s*$)")
+        .unwrap()
+});
+
+pub struct Tracker {
+    plan: Plan,
+    stage: Option<Stage>,
+    /// Each part that has finished, with its exit code
+    pub finished: Vec<(Stage, i32)>,
+    /// How far into the current part, 0 to 1
+    part: f64,
+    status: String,
+    /// What has come since the last line ended
+    tail: Vec<u8>,
+    waiting: bool,
+    aur_built: usize,
+    /// Packages pacman upgraded or installed, in order
+    pub changed: Vec<String>,
+}
+
+impl Tracker {
+    pub fn new(plan: Plan) -> Tracker {
+        Tracker {
+            plan,
+            stage: None,
+            finished: Vec::new(),
+            part: 0.0,
+            status: "Starting".into(),
+            tail: Vec::new(),
+            waiting: false,
+            aur_built: 0,
+            changed: Vec::new(),
+        }
+    }
+
+    pub fn feed(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            if b == b'\n' || b == b'\r' {
+                let line = std::mem::take(&mut self.tail);
+                if !line.is_empty() {
+                    self.line(&String::from_utf8_lossy(&line));
+                }
+            } else {
+                self.tail.push(b);
+            }
+        }
+        // A question is printed without a line end, and waits
+        let tail = clean(&String::from_utf8_lossy(&self.tail));
+        self.waiting = !tail.trim().is_empty() && PROMPT.is_match(&tail);
+    }
+
+    /// 0 to 1 over the whole update
+    pub fn fraction(&self) -> f64 {
+        let stages = self.plan.stages();
+        let total: f64 = stages.iter().map(|s| self.plan.weight(*s)).sum();
+        if total == 0.0 {
+            return 0.0;
+        }
+        let done: f64 = self.finished.iter().map(|(s, _)| self.plan.weight(*s)).sum();
+        let current = match self.stage {
+            Some(s) if !self.finished.iter().any(|(f, _)| *f == s) => self.plan.weight(s) * self.part,
+            _ => 0.0,
+        };
+        ((done + current) / total).clamp(0.0, 1.0)
+    }
+
+    pub fn status(&self) -> &str {
+        &self.status
+    }
+
+    /// Stopped at a question that needs typing in the terminal
+    pub fn waiting(&self) -> bool {
+        self.waiting
+    }
+
+    pub fn failed(&self) -> Option<(Stage, i32)> {
+        self.finished.iter().copied().find(|(_, code)| *code != 0)
+    }
+
+    fn line(&mut self, raw: &str) {
+        for m in MARKER.captures_iter(raw) {
+            self.marker(&m[1]);
+        }
+        let line = clean(raw);
+        let text = line.trim_end();
+        if text.trim().is_empty() {
+            return;
+        }
+        match self.stage {
+            Some(Stage::Repo) => self.repo_line(text),
+            Some(Stage::Aur) => self.aur_line(text),
+            Some(Stage::Flatpak) => self.flatpak_line(text),
+            None => {}
+        }
+    }
+
+    fn marker(&mut self, text: &str) {
+        if let Some(name) = text.strip_prefix("stage=") {
+            if let Some(stage) = Stage::parse(name) {
+                self.stage = Some(stage);
+                self.part = 0.0;
+                self.status = match stage {
+                    Stage::Repo => "Updating official packages",
+                    Stage::Aur => "Updating AUR packages",
+                    Stage::Flatpak => "Updating Flatpak apps",
+                }
+                .into();
+            }
+        } else if let Some(rest) = text.strip_prefix("done=") {
+            let (name, code) = rest.split_once(':').unwrap_or((rest, "0"));
+            if let Some(stage) = Stage::parse(name) {
+                self.finished.push((stage, code.trim().parse().unwrap_or(1)));
+                self.part = 1.0;
+            }
+        }
+    }
+
+    /// pacman: sync, download (its Total line), checks, then one (i/m) line per package, then hooks
+    fn repo_line(&mut self, text: &str) {
+        if text.contains("Synchronizing package databases") {
+            self.set(0.02, "Syncing package databases");
+        } else if text.contains("Starting full system upgrade") {
+            self.set(0.04, "Looking for upgrades");
+        } else if let Some(m) = TOTAL.captures(text) {
+            let (i, n) = (num(&m[1]), num(&m[2]));
+            self.set(0.05 + 0.45 * ratio(i, n), &format!("Downloading {i} of {n}"));
+        } else if CHECKING.is_match(text) {
+            self.set(self.part.max(0.5), "Checking packages");
+        } else if let Some(m) = STEP.captures(text) {
+            self.step(&m, 0.55, 0.43);
+        } else if text.contains("Running post-transaction hooks") {
+            self.set(0.98, "Finishing up");
+        } else if text.contains("there is nothing to do") {
+            self.set(1.0, "Nothing to do");
+        }
+    }
+
+    /// paru: fetch the PKGBUILDs, makepkg each package, then pacman installs them
+    fn aur_line(&mut self, text: &str) {
+        let n = self.plan.aur.max(1);
+        if let Some(m) = MAKING.captures(text) {
+            let k = (self.aur_built + 1).min(n);
+            let name = m[1].to_string();
+            self.set(0.85 * ratio(self.aur_built.min(n), n), &format!("Building {name} ({k} of {n})"));
+        } else if text.starts_with("==> Finished making:") {
+            self.aur_built += 1;
+            self.part = 0.85 * ratio(self.aur_built.min(n), n);
+        } else if let Some(m) = STEP.captures(text) {
+            self.step(&m, 0.85, 0.15);
+        } else if text.contains("Downloading PKGBUILDs") || text.starts_with("Cloning ") {
+            self.set(self.part, "Fetching AUR packages");
+        } else if text.contains("there is nothing to do") {
+            self.set(1.0, "Nothing to do");
+        }
+    }
+
+    fn flatpak_line(&mut self, text: &str) {
+        if let Some(m) = FLATPAK.captures(text) {
+            let (i, n) = (num(&m[2]), num(&m[3]));
+            let pct = m.get(4).map_or(0, |p| num(p.as_str())).min(100);
+            let done = i.saturating_sub(1) as f64 + pct as f64 / 100.0;
+            self.set(done / n.max(1) as f64, &format!("Updating app {i} of {n}"));
+        } else if text.contains("Nothing to do") || text.contains("Changes complete") {
+            self.set(1.0, "Apps updated");
+        }
+    }
+
+    /// `(i/m) upgrading name`: base + span × i/m of the current part
+    fn step(&mut self, m: &regex::Captures, base: f64, span: f64) {
+        let (i, n) = (num(&m[1]), num(&m[2]));
+        let name = m[4].to_string();
+        let verb = match &m[3] {
+            "removing" => "Removing",
+            "installing" => "Installing",
+            _ => "Upgrading",
+        };
+        if &m[3] != "removing" && !self.changed.contains(&name) {
+            self.changed.push(name.clone());
+        }
+        self.set(base + span * ratio(i, n), &format!("{verb} {name} ({i} of {n})"));
+    }
+
+    fn set(&mut self, part: f64, status: &str) {
+        self.part = part.clamp(0.0, 1.0);
+        self.status = status.to_string();
+    }
+}
+
+fn clean(text: &str) -> String {
+    ESCAPES.replace_all(text, "").into_owned()
+}
+
+fn num(s: &str) -> usize {
+    s.parse().unwrap_or(0)
+}
+
+fn ratio(i: usize, n: usize) -> f64 {
+    if n == 0 { 0.0 } else { (i as f64 / n as f64).min(1.0) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan() -> Plan {
+        Plan { repo: 4, aur: 1, flatpak: 2 }
+    }
+
+    #[test]
+    fn a_repo_upgrade_moves_the_bar() {
+        let mut t = Tracker::new(plan());
+        t.feed(b"\x1b]7777;stage=repo\x07\x1b[1m==> Official packages\x1b[0m\n:: Synchronizing package databases...\n");
+        assert_eq!(t.status(), "Syncing package databases");
+        // pacman redraws its Total line with carriage returns
+        t.feed(b" Total ( 1/4)   10 MiB\r Total ( 4/4)   40 MiB\n");
+        assert_eq!(t.status(), "Downloading 4 of 4");
+        t.feed(b"(1/4) checking keys in keyring\n(3/4) upgrading linux-surface    [####] 100%\n");
+        assert_eq!(t.status(), "Upgrading linux-surface (3 of 4)");
+        assert_eq!(t.changed, ["linux-surface"]);
+        let repo_share = 4.0 / (4.0 + 4.0 + 3.0);
+        assert!((t.fraction() - repo_share * (0.55 + 0.43 * 0.75)).abs() < 1e-9);
+        t.feed(b"\x1b]7777;done=repo:0\x07");
+        t.feed(b"\n");
+        assert!((t.fraction() - repo_share).abs() < 1e-9);
+        assert_eq!(t.failed(), None);
+    }
+
+    #[test]
+    fn aur_builds_and_flatpak() {
+        let mut t = Tracker::new(plan());
+        t.feed(b"\x1b]7777;done=repo:0\x07\n\x1b]7777;stage=aur\x07\n==> Making package: paru-bin 2.0-1 (Sat)\n");
+        assert_eq!(t.status(), "Building paru-bin (1 of 1)");
+        t.feed(b"==> Finished making: paru-bin 2.0-1\n\x1b]7777;done=aur:0\x07\n\x1b]7777;stage=flatpak\x07\n");
+        t.feed("Updating 2/2… ████▌     45%  1.2 MB/s\r".as_bytes());
+        assert_eq!(t.status(), "Updating app 2 of 2");
+        let before = (4.0 + 4.0) / 11.0;
+        assert!((t.fraction() - (before + 3.0 / 11.0 * (1.45 / 2.0))).abs() < 1e-9);
+        t.feed(b"\x1b]7777;done=flatpak:1\x07\n");
+        assert_eq!(t.fraction(), 1.0);
+        assert_eq!(t.failed(), Some((Stage::Flatpak, 1)));
+    }
+
+    #[test]
+    fn questions_are_noticed_until_answered() {
+        let mut t = Tracker::new(plan());
+        t.feed(b"\x1b]7777;stage=repo\x07\n[sudo] password for robb: ");
+        assert!(t.waiting());
+        t.feed(b"\n");
+        assert!(!t.waiting());
+        t.feed(b"\x1b[1;34m::\x1b[0m Proceed with installation? [Y/n] ");
+        assert!(t.waiting());
+        t.feed(b"y\n(1/4) upgrading a\n");
+        assert!(!t.waiting());
+        // A progress line that is redrawn in place is not a question
+        t.feed(b" a-1.0-1-x86_64   [####    ]  50%");
+        assert!(!t.waiting());
+    }
+
+    #[test]
+    fn the_script_runs_and_marks_each_part() {
+        let script = script(&Plan { repo: 0, aur: 2, flatpak: 1 });
+        assert!(!script.contains("pacman -Syu"));
+        assert!(script.contains("paru -Sua --sudoloop"));
+        assert!(script.contains("flatpak update -y"));
+        // with the programs stubbed out, the markers come out in order and the tracker follows them
+        let stubbed = format!(
+            "paru() {{ echo '==> Making package: x 1-1'; echo '==> Finished making: x 1-1'; return 1; }}\n\
+                               flatpak() {{ echo 'Changes complete.'; }}\n{script}"
+        );
+        let out = std::process::Command::new("bash").args(["-c", &stubbed]).output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let mut t = Tracker::new(Plan { repo: 0, aur: 2, flatpak: 1 });
+        t.feed(&out.stdout);
+        assert_eq!(t.finished, [(Stage::Aur, 1), (Stage::Flatpak, 0)]);
+        assert_eq!(t.fraction(), 1.0);
+    }
+
+    #[test]
+    fn only_planned_parts_count() {
+        let mut t = Tracker::new(Plan { repo: 0, aur: 0, flatpak: 3 });
+        t.feed(b"\x1b]7777;stage=flatpak\x07\nUpdating 1/3\n");
+        assert_eq!(t.fraction(), 0.0);
+        t.feed(b"\x1b]7777;done=flatpak:0\x07\n");
+        assert_eq!(t.fraction(), 1.0);
+        assert_eq!(Tracker::new(Plan::default()).fraction(), 0.0);
+    }
+}

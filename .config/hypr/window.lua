@@ -149,6 +149,13 @@ hl.window_rule({
     size = { 600, 880 },
 })
 hl.window_rule({
+    name = "updates",
+    match = { class = "^com\\.hyprdots\\.updates$" },
+    float = true,
+    center = true,
+    size = { 640, 720 },
+})
+hl.window_rule({
     name = "assistant-scratchpad",
     match = { class = "^com\\.hyprdots\\.assistant$" },
     workspace = "special:agent",
