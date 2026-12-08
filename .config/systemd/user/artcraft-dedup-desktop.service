@@ -1,0 +1,7 @@
+[Unit]
+Description=Hide duplicate AppImageLauncher .desktop files for ArtCraft apps
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.config/hypr/scripts/artcraft-dedup-desktop.py
+Nice=10

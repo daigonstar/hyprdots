@@ -116,13 +116,35 @@ scale slider { background: @tray_text; border-radius: 99px; min-width: 16px; min
 .stat-value { font-size: 19px; font-weight: 700; }
 .attention { color: @tray_attention; }
 .charging { color: @tray_accent; }
-.notes-head { background: @tray_card; border-radius: 14px; padding: 8px 10px; }
-.notes-head:hover, .note:hover { background: alpha(@tray_accent, 0.25); }
-.note { background: @tray_card; border-radius: 14px; padding: 8px 10px; }
+.notes-head {
+    background: @tray_card; border-radius: 14px; padding: 9px 12px;
+    border: 1px solid alpha(@tray_accent, 0.22);
+    transition: background-color 160ms ease, border-color 160ms ease;
+}
+.notes-head:hover { background: alpha(@tray_accent, 0.22); border-color: alpha(@tray_accent, 0.55); }
+.note {
+    background: @tray_card; border-radius: 14px; padding: 10px 12px;
+    border: 1px solid alpha(@tray_text, 0.08);
+    transition: background-color 160ms ease, border-color 160ms ease;
+}
+.note:hover { background: alpha(@tray_accent, 0.16); border-color: alpha(@tray_accent, 0.45); }
+.note.expanded { background: alpha(@tray_accent, 0.12); border-color: alpha(@tray_accent, 0.5); }
+.note-app { color: @tray_muted; font-size: 11px; font-weight: 700; }
 .note-title { font-size: 13px; font-weight: 700; }
+.note-body { color: alpha(@tray_text, 0.9); font-size: 12px; }
 .note.critical { border: 1px solid @tray_attention; }
-.note-action { background: alpha(@tray_accent, 0.35); border-radius: 8px; padding: 3px 10px; }
-.note-action:hover { background: @tray_accent; }
+.note-action {
+    background: alpha(@tray_accent, 0.22); border: 1px solid alpha(@tray_accent, 0.35);
+    border-radius: 10px; padding: 4px 12px; font-size: 12px; font-weight: 700;
+    transition: background-color 150ms ease, border-color 150ms ease;
+}
+.note-action:hover { background: @tray_accent; color: @tray_on_accent; border-color: @tray_accent; }
+.note-action.dismiss {
+    background: alpha(@tray_card, 0.85); border-color: alpha(@tray_text, 0.14); color: @tray_muted;
+}
+.note-action.dismiss:hover {
+    background: alpha(@tray_attention, 0.28); border-color: @tray_attention; color: @tray_text;
+}
 #osd, #switcher { background: @tray_bg; border: 1px solid @tray_accent; border-radius: 16px; margin: 10px; box-shadow: 0 0 10px 0 rgba(0, 0, 0, 0.6); }
 #osd { padding: 10px 16px; }
 #switcher { padding: 16px; }
@@ -608,8 +630,13 @@ class Tray(Gtk.Window):
         self.notes_clear.set_valign(Gtk.Align.CENTER)
         head.pack_start(self.notes_clear, False, False, 0)
         panel.pack_start(head, False, False, 0)
-        self.notes_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        panel.pack_start(self.notes_box, False, False, 0)
+        self.notes_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.notes_revealer = Gtk.Revealer()
+        self.notes_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
+        self.notes_revealer.set_transition_duration(200)
+        self.notes_revealer.add(self.notes_box)
+        self.notes_revealer.connect("notify::child-revealed", lambda *_a: self.get_visible() and self._fit_to_screen())
+        panel.pack_start(self.notes_revealer, False, False, 0)
         return scroller
 
     def _apply_hardware(self):
@@ -911,7 +938,7 @@ class Tray(Gtk.Window):
         return False
 
     def toggle_notes(self):
-        if self.notes:
+        if self.notes or self.swaync_count:
             self.notes_open = not self.notes_open
             self._draw_notes()
 
@@ -930,9 +957,26 @@ class Tray(Gtk.Window):
             "org.erikreider.swaync.cc", "/org/erikreider/swaync/cc", "org.erikreider.swaync.cc", "CloseNotification",
             GLib.Variant("(u)", (note_id,)), None, Gio.DBusCallFlags.NONE, 3000, None, None)
         self._note_closed(note_id)
-        if not self.notes:
+        if not self.notes and not self.swaync_count:
             self.notes_open = False
             self._draw_notes()
+
+    def invoke_latest_action(self, index: int):
+        Gio.bus_get_sync(Gio.BusType.SESSION, None).call(
+            "org.erikreider.swaync.cc", "/org/erikreider/swaync/cc", "org.erikreider.swaync.cc", "LatestInvokeAction",
+            GLib.Variant("(u)", (index,)), None, Gio.DBusCallFlags.NONE, 3000, None, None)
+        subprocess.Popen(["swaync-client", "-cp", "-sw"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def open_note_app(self, note: dict):
+        try:
+            clients = json.loads(run("hyprctl", "clients", "-j") or "[]")
+        except ValueError:
+            clients = []
+        address = notifications.find_window_address(clients, note.get("app", ""), note.get("desktop_entry", ""))
+        if address:
+            self.launch(f"hyprctl dispatch focuswindow address:{shlex.quote(address)}")
+        elif note.get("desktop_entry"):
+            self.launch(f"gtk-launch {shlex.quote(note['desktop_entry'])}")
 
     def _draw_notes(self):
         count = len(self.notes)
@@ -943,39 +987,42 @@ class Tray(Gtk.Window):
         self.notes_latest.set_text(latest if not self.notes_open else "")
         self.notes_latest.set_visible(bool(latest) and not self.notes_open)
         self.notes_icon.set_text(ICON["bell_off"] if self.dnd else ICON["bell"])
-        self.notes_arrow.set_visible(bool(self.notes))
+        self.notes_arrow.set_visible(bool(self.notes) or total > 0)
         self.notes_arrow.set_angle(180 if self.notes_open else 0)
         self.notes_clear.set_visible(total > 0)
         for child in self.notes_box.get_children():
             self.notes_box.remove(child)
         self.note_times = []
         if self.notes_open:
-            for note in self.notes:
-                self.notes_box.pack_start(self._note_card(note), False, False, 0)
+            for index, note in enumerate(self.notes):
+                self.notes_box.pack_start(self._note_card(note, is_latest=(index == 0)), False, False, 0)
             if earlier:
                 self.notes_box.pack_start(label(f"And {earlier} from before the tray started", "dim"), False, False, 0)
             self.notes_box.show_all()
             for note, box in zip(self.notes, self.notes_box.get_children()):
                 box.short.set_visible(note["id"] not in self.notes_expanded and bool(note["body"]))
+        self.notes_revealer.set_reveal_child(self.notes_open)
         if self.get_visible():
             self._fit_to_screen()
 
-    def _note_card(self, note):
+    def _note_card(self, note, is_latest=False):
         expanded = note["id"] in self.notes_expanded
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         button = Gtk.Button()
         ctx = card.get_style_context()
         ctx.add_class("note")
+        if expanded:
+            ctx.add_class("expanded")
         if note["critical"]:
             ctx.add_class("critical")
         button.connect("clicked", lambda _b, i=note["id"]: self.toggle_note(i))
         hand_cursor(button)
-        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        top = Gtk.Box(spacing=8)
+        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        top = Gtk.Box(spacing=10)
         top.pack_start(self._note_picture(note), False, False, 0)
-        words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         source = Gtk.Box(spacing=6)
-        source.pack_start(label(note["app"] or "Notification", "dim", ellipsize=True), True, True, 0)
+        source.pack_start(label(note["app"] or "Notification", "note-app", ellipsize=True), True, True, 0)
         when = label(notifications.time_ago(note["time"]), "dim", 1.0)
         self.note_times.append((when, note["time"]))
         source.pack_start(when, False, False, 0)
@@ -989,7 +1036,7 @@ class Tray(Gtk.Window):
         top.pack_start(words, True, True, 0)
         inner.pack_start(top, False, False, 0)
         if note["body"] and expanded:
-            text = label(note["body"])
+            text = label(note["body"], "note-body")
             text.set_line_wrap(True)
             text.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
             text.set_max_width_chars(40)
@@ -997,12 +1044,26 @@ class Tray(Gtk.Window):
         button.add(inner)
         card.pack_start(button, False, False, 0)
         # Beside the card's button rather than in it: a GTK 3 button takes every click made inside it, so one in another
-        # would never fire. No buttons of the notification's own (Reply and so on): swaync only runs those for a popup
-        # still on screen, and opening its panel, which this tray does, closes every popup.
+        # would never fire. swaync only exposes LatestInvokeAction for the newest notification; older ones can still
+        # focus/launch their app or be dismissed.
         if expanded:
             row = Gtk.Box(spacing=6)
+            if is_latest:
+                for idx, (_key, action_label) in enumerate(note.get("actions", ())):
+                    btn = Gtk.Button(label=action_label)
+                    btn.get_style_context().add_class("note-action")
+                    btn.connect("clicked", lambda _b, i=idx: self.invoke_latest_action(i))
+                    hand_cursor(btn)
+                    row.pack_start(btn, False, False, 0)
+            if note.get("desktop_entry") or note.get("app"):
+                open_btn = Gtk.Button(label="Open")
+                open_btn.get_style_context().add_class("note-action")
+                open_btn.connect("clicked", lambda _b, n=note: self.open_note_app(n))
+                hand_cursor(open_btn)
+                row.pack_start(open_btn, False, False, 0)
             dismiss = Gtk.Button(label="Dismiss")
             dismiss.get_style_context().add_class("note-action")
+            dismiss.get_style_context().add_class("dismiss")
             dismiss.connect("clicked", lambda _b, i=note["id"]: self.dismiss_note(i))
             hand_cursor(dismiss)
             row.pack_end(dismiss, False, False, 0)

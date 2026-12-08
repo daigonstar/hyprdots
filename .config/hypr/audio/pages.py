@@ -32,6 +32,17 @@ class DeviceRow(Gtk.Box):
                                 microphone=kind == "source")
         self.volume.set_margin_start(28)
         self.append(self.volume)
+        # the card's own level, shown while a filter stands in for it: both levels multiply, so a low one here
+        # makes everything quiet while the slider above reads 100%
+        self.card = Gtk.Box(spacing=6)
+        self.card.set_margin_start(28)
+        self.card.append(ui.label("Card", "dim"))
+        self.card_volume = ui.Volume(lambda v: ctl.act(lambda: pulse.set_volume(kind, name, v)),
+                                     lambda m: ctl.act(lambda: pulse.set_mute(kind, name, m)),
+                                     microphone=kind == "source")
+        self.card.append(self.card_volume)
+        self.card.set_tooltip_text("This device's own level, under the filter in front of it")
+        self.append(self.card)
         self.hint = ui.label("", "dim", wrap=True)
         self.hint.set_margin_start(28)
         self.append(self.hint)
@@ -45,6 +56,9 @@ class DeviceRow(Gtk.Box):
         self.pick.set_active(in_use)
         (self.add_css_class if in_use else self.remove_css_class)("current")
         self.volume.set(level["volume"], level["mute"])
+        self.card.set_visible(volume_from is not None)
+        if volume_from is not None:
+            self.card_volume.set(device["volume"], device["mute"])
         ports = [(n, d + ("" if available else " (not plugged in)")) for n, d, available in device["ports"]]
         self.port.set_visible(len(ports) > 1)
         if len(ports) > 1:
@@ -78,10 +92,15 @@ class OutputPage:
     def update(self, state):
         outs = pulse.outputs(state["sinks"])
         chat = state.get("headset", {}).get("chat")
-        self.devices.update(outs, state["output"], {chat: HINTS["chat"]} if chat else None,
-                            pulse.stand_in(state["sinks"], state["default_sink"], filters.EQ_NODE, state["eq_on"],
-                                           state["output"]))
-        self.eq.update(state["eq_on"], self.ctl.describe(state["output"]))
+        hints = {chat: HINTS["chat"]} if chat else {}
+        eq = self.ctl.memory.get("eq", {})
+        for out in outs:
+            gains = filters.eq_gains(eq, out["name"])
+            if not filters.is_flat(gains):
+                preset = filters.preset_of(gains)
+                hints[out["name"]] = " ".join(h for h in (hints.get(out["name"]), f"Equaliser: {preset}.") if h)
+        self.devices.update(outs, state["output"], hints)
+        self.eq.update(outs, state["output"])
 
 
 class InputPage:
@@ -176,8 +195,9 @@ class StreamList(Gtk.Box):
         self.append(self.list)
         self.rows = ui.Keyed(self.list, lambda index: StreamRow(ctl, kind, index))
 
-    def update(self, streams, devices, describe):
-        by_index = {d["index"]: d["name"] for d in devices}
+    def update(self, streams, devices, describe, every=None):
+        """devices: the ones an app can be sent to; every: all of them, equalisers too, to find where each app is."""
+        by_index = {d["index"]: d.get("behind") or d["name"] for d in every or devices}
         choices = [(d["name"], describe(d["name"])) for d in devices]
         self.empty.set_visible(not streams)
         for row, stream in zip(self.rows.show(s["index"] for s in streams), streams):
@@ -196,9 +216,10 @@ class AppsPage:
         self.widget, _inner = ui.page(playing, recording)
 
     def update(self, state):
-        outs = [s for s in state["sinks"] if not s["ours"] or s["name"] == filters.EQ_NODE]
+        # an app playing into an output's equaliser is shown on that output, where it ends up
+        outs = pulse.outputs(state["sinks"])
         ins = [s for s in state["sources"] if not s["monitor"]]
-        self.playing.update(state["playing"], outs, self.ctl.describe)
+        self.playing.update(state["playing"], outs, self.ctl.describe, state["sinks"])
         self.recording.update(state["recording"], ins, lambda n: self.ctl.describe(n, "source"))
 
 

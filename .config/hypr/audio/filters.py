@@ -1,16 +1,19 @@
 """The Sound app's two PipeWire filters: an equaliser for the output you use, and a cleaned-up microphone. No GTK
 here, so the parts that make text can be tested anywhere.
 
-Most headsets (the Arctis 7 included) have no equaliser of their own, so this one is a PipeWire filter: an output
-called Equaliser that passes everything through ten bands and on to the real output. It runs as its own small
-PipeWire process (a systemd user service, hyprdots-eq), so it comes back after a login. Moving a slider changes the
-running filter at once (pw-cli set-param); the config file is rewritten as well, for the next start.
+Most headsets (the Arctis 7 included) have no equaliser of their own, so each output gets its own: a PipeWire
+filter of ten bands that WirePlumber puts in front of that output (a "smart filter"). The output itself stays the one
+you pick and the one the volume keys turn, so there is one volume, and switching outputs anywhere (the bar, the quick
+tray) takes its EQ along. The Arctis Game and Chat outputs each have their own. They all run in one small PipeWire
+process (a systemd user service, hyprdots-eq), so they come back after a login. Moving a slider changes the running
+filter at once (pw-cli set-param); the config file is rewritten as well, for the next start.
 
 The microphone filter is the same idea the other way round: RNNoise (the noise-suppression-for-voice package) between
 your microphone and a new input, Clean microphone, which takes out keyboards, fans and background noise."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -97,10 +100,22 @@ def _string(text: str) -> str:
     return json.dumps(str(text))  # SPA JSON takes JSON strings
 
 
-def eq_conf(gains: list, target: str, description: str) -> str:
-    """A PipeWire config for `pipewire -c`: a stereo sink that runs the bands and plays into target (a sink's name)."""
+def eq_node(device: str) -> str:
+    """The node name of a device's own equaliser: stable, and safe whatever the device is called."""
+    return f"{EQ_NODE}_{hashlib.sha1(device.encode()).hexdigest()[:8]}"
+
+
+def is_flat(gains: list) -> bool:
+    return not any(clamp(gains))
+
+
+def eq_module(gains: list, device: str, channels: int, description: str) -> str:
+    """One filter-chain: ten bands in front of device (a sink's name). It is a WirePlumber smart filter, so the device
+    itself stays the output you pick and turn up and down; anything that plays to it, an app that picks it by name
+    included, goes through the bands first. Mono outputs (the Arctis Chat) get a mono filter."""
     gains = clamp(gains)
-    # linear (out = in x Mult) has one input; a mixer has eight, which leaves the filter unable to map the two channels
+    node = eq_node(device)
+    # linear (out = in x Mult) has one input; a mixer has eight, which leaves the filter unable to map the channels
     # onto the graph, and it plays silence
     nodes = [f'          {{ type = builtin name = pre label = linear control = {{ "Mult" = {preamp(gains)} "Add" = 0.0 }} }}']
     for i, ((freq, _label), gain) in enumerate(zip(BANDS, gains)):
@@ -108,16 +123,56 @@ def eq_conf(gains: list, target: str, description: str) -> str:
                      f'control = {{ "Freq" = {float(freq)} "Q" = {Q} "Gain" = {gain} }} }}')
     links = ['          { output = "pre:Out" input = "b1:In" }'] + [
         f'          {{ output = "{_band(i)}:Out" input = "{_band(i + 1)}:In" }}' for i in range(len(BANDS) - 1)]
-    return (HEADER + "  { name = libpipewire-module-filter-chain\n    args = {\n"
+    mono = channels == 1
+    target = "{ node.name = " + _string(device) + " }"
+    return ("  { name = libpipewire-module-filter-chain\n    args = {\n"
             f"      node.description = {_string(description)}\n      media.name = {_string(description)}\n"
             "      filter.graph = {\n        nodes = [\n" + "\n".join(nodes) + "\n        ]\n        links = [\n"
             + "\n".join(links) + "\n        ]\n"
             f'        inputs = [ "pre:In" ]\n        outputs = [ "{_band(len(BANDS) - 1)}:Out" ]\n      }}\n'
-            "      audio.channels = 2\n      audio.position = [ FL FR ]\n"
-            f"      capture.props = {{ node.name = {_string(EQ_NODE)} media.class = Audio/Sink }}\n"
-            f"      playback.props = {{ node.name = {_string(EQ_NODE + '.out')} node.passive = true "
-            f"target.object = {_string(target)} node.dont-reconnect = true }}\n"
-            "    }\n  }\n]\n")
+            f"      audio.channels = {1 if mono else 2}\n      audio.position = [ {'MONO' if mono else 'FL FR'} ]\n"
+            f"      capture.props = {{ node.name = {_string(node)} media.class = Audio/Sink\n"
+            f"        filter.smart = true filter.smart.name = {_string(node)}\n"
+            f"        filter.smart.target = {target} }}\n"
+            f"      playback.props = {{ node.name = {_string(node + '.out')} node.passive = true }}\n"
+            "    }\n  }\n")
+
+
+def eq_conf(wanted: list[dict]) -> str:
+    """A PipeWire config for `pipewire -c`: an equaliser for each of wanted ({device, gains, channels, description}).
+    Flat ones are left out: they would change nothing. A device that is unplugged keeps its filter, which waits."""
+    return HEADER + "".join(eq_module(w["gains"], w["device"], w.get("channels", 2), w["description"])
+                            for w in wanted if not is_flat(w["gains"])) + "]\n"
+
+
+def eq_memory(eq: dict) -> dict:
+    """The saved EQ settings as {devices: {device: {gains, channels, description}}}. The old single equaliser's
+    ({on, gains, target}) become its device's, when it was on."""
+    if isinstance(eq.get("devices"), dict):
+        return eq
+    devices = {}
+    if eq.get("on") and eq.get("target") and eq.get("gains") and eq["target"] != EQ_NODE:
+        devices[eq["target"]] = {"gains": clamp(eq["gains"])}
+    return {"devices": devices}
+
+
+def eq_gains(eq: dict, device: str | None) -> list[float]:
+    return clamp((eq.get("devices", {}).get(device) or {}).get("gains") or PRESETS["Flat"])
+
+
+def eq_wanted(eq: dict, sinks: list[dict]) -> list[dict]:
+    """eq_memory's devices as eq_conf/eq_apply take them. Plugged-in devices refresh their channels and name in eq,
+    so an unplugged one still gets the right filter after a login."""
+    by_name = {s["name"]: s for s in sinks}
+    wanted = []
+    for device, saved in eq.get("devices", {}).items():
+        now = by_name.get(device)
+        if now:
+            saved.update(channels=now["channels"], description=now["description"])
+        description = saved.get("description") or device
+        wanted.append({"device": device, "gains": clamp(saved.get("gains") or []), "channels": saved.get("channels", 2),
+                       "description": f"Equaliser: {description}"})
+    return wanted
 
 
 def set_param_text(params: dict[str, float]) -> str:
@@ -235,14 +290,7 @@ def stop(unit: str) -> None:
 
 
 def node_id(node_name: str) -> int | None:
-    try:
-        out = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=TIMEOUT).stdout
-        for obj in json.loads(out):
-            if obj.get("info", {}).get("props", {}).get("node.name") == node_name:
-                return obj["id"]
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-        pass
-    return None
+    return node_ids().get(node_name)
 
 
 def wait_for(node_name: str, seconds: float = 4.0) -> int | None:
@@ -268,27 +316,36 @@ def set_live(node_name: str, params: dict[str, float]) -> bool:
     return out.returncode == 0
 
 
-def eq_on(gains: list, target: str, description: str) -> bool:
-    """Starts the equaliser in front of target and makes it the sound output, so what is playing moves onto it."""
-    if not start(EQ_UNIT, EQ_CONF, eq_conf(gains, target, description)):
+def node_ids() -> dict[str, int]:
+    """{node name: id} for everything PipeWire has now."""
+    try:
+        out = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=TIMEOUT).stdout
+        return {o["info"]["props"]["node.name"]: o["id"] for o in json.loads(out)
+                if isinstance(o, dict) and "node.name" in ((o.get("info") or {}).get("props") or {})}
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def eq_apply(wanted: list[dict], changed: str | None = None) -> bool:
+    """Brings the equalisers in line with wanted. A slider moving changes the running filter at once (no gap); only a
+    device getting its first EQ restarts them all, and with every one flat they stop."""
+    active = [w for w in wanted if not is_flat(w["gains"])]
+    text = eq_conf(wanted)
+    write(EQ_CONF, text)
+    if not active:
+        stop(EQ_UNIT)
+        return True
+    ids = node_ids()
+    if running(EQ_UNIT) and all(eq_node(w["device"]) in ids for w in active):
+        ok = True
+        for w in wanted:
+            node = eq_node(w["device"])
+            if node in ids and changed in (None, w["device"]):
+                ok = set_live(node, eq_params(w["gains"])) and ok
+        return ok
+    if not start(EQ_UNIT, EQ_CONF, text):
         return False
-    if wait_for(EQ_NODE) is None:
-        return False
-    pulse.set_default("sink", EQ_NODE)
-    return True
-
-
-def eq_change(gains: list, target: str, description: str) -> bool:
-    """A slider moved: change the running filter, and keep the change for its next start."""
-    write(EQ_CONF, eq_conf(gains, target, description))
-    return set_live(EQ_NODE, eq_params(gains))
-
-
-def eq_off(target: str | None) -> None:
-    was_default = pulse.defaults()[0] == EQ_NODE
-    stop(EQ_UNIT)
-    if target and was_default:
-        pulse.set_default("sink", target)
+    return all(wait_for(eq_node(w["device"])) is not None for w in active)
 
 
 def mic_on(source: str, threshold: int) -> bool:

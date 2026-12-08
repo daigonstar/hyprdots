@@ -1,5 +1,5 @@
 """The equaliser and Clean microphone cards. filters.py does the work; these follow the output and input in use, which
-the app (ctl) knows. GTK only."""
+the app (ctl) knows, and the equaliser can edit any output's own EQ. GTK only."""
 from gi.repository import GLib, Gtk
 
 import filters
@@ -12,13 +12,15 @@ class EqCard(Gtk.Box):
     def __init__(self, ctl):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.ctl, self.quiet, self.timer = ctl, False, 0
-        box, head = ui.card("Equaliser", "Shapes everything that plays through the output you use. Boosts lower the "
-                                         "overall level a little, so loud bass does not distort.")
-        self.switch = Gtk.Switch(valign=Gtk.Align.CENTER)
-        self.switch.connect("notify::active", lambda s, _p: self.quiet or self.ctl.equaliser(s.get_active()))
-        head.append(self.switch)
-        self.target = ui.label("", "dim", wrap=True)
-        box.append(self.target)
+        self.device, self.picked = None, False  # the output being edited; picked: chosen here, not just the one in use
+        box, _head = ui.card("Equaliser", "Each output has its own, always on: whatever plays to it goes through it, "
+                                          "wherever you switch outputs. Flat turns it off. Boosts lower the overall "
+                                          "level a little, so loud bass does not distort.")
+        row = Gtk.Box(spacing=8)
+        row.append(ui.label("Output"))
+        self.devices = ui.Choice(self._pick)
+        row.append(self.devices)
+        box.append(row)
         row = Gtk.Box(spacing=8)
         row.append(ui.label("Preset"))
         self.presets = Gtk.DropDown.new_from_strings(list(filters.PRESETS) + [filters.CUSTOM])
@@ -48,23 +50,40 @@ class EqCard(Gtk.Box):
         box.append(self.room)
         self.append(box)
 
-    def memory(self):
-        eq = self.ctl.memory.setdefault("eq", {})
-        eq["gains"] = filters.clamp(eq.get("gains", filters.PRESETS["Flat"]))
-        return eq
+    def gains(self):
+        return filters.eq_gains(self.ctl.memory["eq"], self.device)
 
-    def update(self, on, output_name):
+    def set_gains(self, gains):
+        devices = self.ctl.memory["eq"].setdefault("devices", {})
+        devices.setdefault(self.device, {})["gains"] = filters.clamp(gains)
+
+    def update(self, outputs, in_use):
+        """outputs: the real outputs (pulse.outputs); in_use: the one sound plays to. The card follows it until you
+        pick another here."""
+        names = [o["name"] for o in outputs]
+        if not self.picked or self.device not in names:
+            self.device, self.picked = (in_use if in_use in names else (names[0] if names else None)), False
+        self.devices.show([(o["name"], o["description"] + (" (in use)" if o["name"] == in_use else ""))
+                           for o in outputs], self.device)
+        self._load()
+
+    def _pick(self, device):
+        self.device, self.picked = device, True
+        self._load()
+
+    def _load(self):
         self.quiet = True
-        self.switch.set_active(on)
-        self.target.set_text(f"{'Playing into' if on else 'For'}: {output_name}")
         if not self.timer:
-            for scale, gain in zip(self.bands, self.memory()["gains"]):
+            for scale, gain in zip(self.bands, self.gains()):
                 scale.set_value(gain)
+            for scale in self.bands:
+                scale.set_sensitive(self.device is not None)
+            self.presets.set_sensitive(self.device is not None)
         self.quiet = False
         self._show()
 
     def _show(self):
-        gains = self.memory()["gains"]
+        gains = self.gains()
         names = list(filters.PRESETS) + [filters.CUSTOM]
         self.quiet, was = True, self.quiet
         self.presets.set_selected(names.index(filters.preset_of(gains)))
@@ -75,7 +94,7 @@ class EqCard(Gtk.Box):
 
     def _draw(self, area, cr, width, height):
         colour = area.get_color()
-        gains = self.memory()["gains"]
+        gains = self.gains()
         top, span = filters.GAIN_LIMIT, 2 * filters.GAIN_LIMIT
         cr.set_source_rgba(colour.red, colour.green, colour.blue, 0.18)
         cr.set_line_width(1)
@@ -83,7 +102,7 @@ class EqCard(Gtk.Box):
         cr.line_to(width, height / 2)
         cr.stroke()
         low, high = 20, 20000
-        cr.set_source_rgba(colour.red, colour.green, colour.blue, 0.9 if self.switch.get_active() else 0.45)
+        cr.set_source_rgba(colour.red, colour.green, colour.blue, 0.45 if filters.is_flat(gains) else 0.9)
         cr.set_line_width(2)
         for x in range(0, int(width) + 1, 2):
             freq = low * (high / low) ** (x / max(width, 1))
@@ -95,26 +114,31 @@ class EqCard(Gtk.Box):
         names = list(filters.PRESETS)
         if index >= len(names):
             return  # Custom: nothing to load
+        if self.device is None:
+            return
         gains = filters.clamp(filters.PRESETS[names[index]])
-        self.memory()["gains"] = gains
+        self.set_gains(gains)
         self.quiet = True
         for scale, gain in zip(self.bands, gains):
             scale.set_value(gain)
         self.quiet = False
         self._show()
-        self.ctl.equaliser_changed()
+        self.ctl.equaliser_changed(self.device)
 
     def _band(self, i, value):
-        gains = list(self.memory()["gains"])
+        if self.device is None:
+            return
+        gains = list(self.gains())
         gains[i] = round(value * 2) / 2
-        self.memory()["gains"] = filters.clamp(gains)
+        self.set_gains(gains)
         self._show()
         if self.timer:
             GLib.source_remove(self.timer)
+        device = self.device
 
         def send():
             self.timer = 0
-            self.ctl.equaliser_changed()
+            self.ctl.equaliser_changed(device)
             return False
         self.timer = GLib.timeout_add(BAND_AFTER_MS, send)
 

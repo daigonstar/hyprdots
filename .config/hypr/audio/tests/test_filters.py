@@ -15,6 +15,7 @@ MIC = "alsa_input.usb-SteelSeries_SteelSeries_Arctis_7-00.mono-chat"
 def device(name, percents, mute=False, cls="sound"):
     channels = {f"ch{i}": {"value": 0, "value_percent": f"{p}%", "db": "0 dB"} for i, p in enumerate(percents)}
     return {"name": name, "description": name.split(".")[-1], "mute": mute, "volume": channels,
+            "channel_map": "mono" if len(percents) == 1 else "front-left,front-right",
             "properties": {"device.class": cls}}
 
 
@@ -70,8 +71,12 @@ class Equaliser(unittest.TestCase):
         self.assertEqual(text, '{ params = [ "b1:Gain" 6.0 "pre:Gain 1" 0.5 ] }')
 
     def test_conf(self):
-        text = audio.eq_conf(audio.PRESETS["Bass boost"], GAME, 'Arctis "7" EQ')
-        self.assertIn(f'target.object = "{GAME}"', text)
+        text = audio.eq_conf([{"device": GAME, "gains": audio.PRESETS["Bass boost"], "channels": 2,
+                               "description": 'Arctis "7" EQ'}])
+        self.assertIn(f'filter.smart.target = {{ node.name = "{GAME}" }}', text)
+        self.assertIn("filter.smart = true", text)
+        self.assertNotIn("target.object", text)  # WirePlumber places a smart filter itself
+        self.assertIn(f'node.name = "{audio.eq_node(GAME)}"', text)
         self.assertIn('node.description = "Arctis \\"7\\" EQ"', text)  # quotes cannot break out of the string
         self.assertEqual(text.count("label = bq_peaking"), len(audio.BANDS))
         self.assertEqual(text.count("output = "), len(audio.BANDS))  # pre -> b1 -> ... -> b10
@@ -79,8 +84,51 @@ class Equaliser(unittest.TestCase):
         self.assertNotIn("mixer", text)  # eight inputs: the filter would play silence
         self.assertIn('inputs = [ "pre:In" ]', text)
         self.assertIn('outputs = [ "b10:Out" ]', text)
+        self.assertIn("audio.position = [ FL FR ]", text)
         self.assertEqual(text.count("{"), text.count("}"))
         self.assertEqual(text.count("["), text.count("]"))
+
+    def test_each_device_its_own_and_flat_ones_left_out(self):
+        text = audio.eq_conf([
+            {"device": GAME, "gains": audio.PRESETS["Arctis warm"], "channels": 2, "description": "Game"},
+            {"device": CHAT, "gains": audio.PRESETS["Voice"], "channels": 1, "description": "Chat"},
+            {"device": "speakers", "gains": audio.PRESETS["Flat"], "channels": 2, "description": "Speakers"}])
+        self.assertEqual(text.count("libpipewire-module-filter-chain"), 2)
+        self.assertIn(audio.eq_node(GAME), text)
+        self.assertIn(audio.eq_node(CHAT), text)
+        self.assertNotIn(audio.eq_node("speakers"), text)
+        chat = text[text.index(audio.eq_node(CHAT)) - 2000:text.index(audio.eq_node(CHAT))]
+        self.assertIn("audio.position = [ MONO ]", chat)  # the Chat output is mono
+        self.assertEqual(text.count("{"), text.count("}"))
+        self.assertEqual(text.count("["), text.count("]"))
+        self.assertEqual(audio.eq_conf([]).count("filter-chain"), 0)
+
+    def test_node_names_are_stable_and_ours(self):
+        self.assertEqual(audio.eq_node(GAME), audio.eq_node(GAME))
+        self.assertNotEqual(audio.eq_node(GAME), audio.eq_node(CHAT))
+        self.assertTrue(audio.eq_node(GAME).startswith(pulse.OURS))
+        self.assertRegex(audio.eq_node('a "weird" name'), r"^hyprdots_eq_[0-9a-f]{8}$")
+
+    def test_the_old_single_equaliser_moves_to_its_device(self):
+        old = {"on": True, "gains": [3] * 10, "target": GAME}
+        self.assertEqual(audio.eq_memory(old), {"devices": {GAME: {"gains": [3.0] * 10}}})
+        self.assertEqual(audio.eq_memory({"on": False, "gains": [3] * 10, "target": GAME}), {"devices": {}})
+        self.assertEqual(audio.eq_memory({}), {"devices": {}})
+        new = {"devices": {CHAT: {"gains": [1] * 10}}}
+        self.assertIs(audio.eq_memory(new), new)
+
+    def test_wanted_takes_channels_and_names_from_the_devices(self):
+        eq = {"devices": {CHAT: {"gains": audio.PRESETS["Voice"]}, "unplugged": {"gains": [2] * 10, "channels": 1,
+                                                                                  "description": "Old"}}}
+        wanted = audio.eq_wanted(eq, pulse.parse_devices(SINKS))
+        chat = next(w for w in wanted if w["device"] == CHAT)
+        self.assertEqual(chat["channels"], 1)
+        self.assertEqual(chat["description"], "Equaliser: mono-chat")
+        self.assertEqual(eq["devices"][CHAT]["channels"], 1)  # kept for when it is unplugged
+        gone = next(w for w in wanted if w["device"] == "unplugged")
+        self.assertEqual((gone["channels"], gone["description"]), (1, "Equaliser: Old"))
+        self.assertEqual(audio.eq_gains(eq, "nothing"), audio.clamp(audio.PRESETS["Flat"]))
+        self.assertTrue(audio.is_flat(audio.eq_gains(eq, None)))
 
     def test_response_follows_the_bands(self):
         flat = audio.PRESETS["Flat"]
@@ -97,7 +145,7 @@ class Equaliser(unittest.TestCase):
 class Realtime(unittest.TestCase):
     def test_filters_never_ask_rtkit_for_realtime(self):
         # with RTKit installed, the filter's own pipewire process is killed by the kernel within a second
-        for conf in (audio.eq_conf([0.0] * len(audio.BANDS), "sink", "Speakers"), audio.HEADER):
+        for conf in (audio.eq_conf([{"device": "sink", "gains": [1.0] * 10, "description": "Speakers"}]), audio.HEADER):
             rt = next(line for line in conf.splitlines() if "module-rt" in line)
             self.assertIn("rtkit.enabled = false", rt)
             self.assertIn("rtportal.enabled = false", rt)

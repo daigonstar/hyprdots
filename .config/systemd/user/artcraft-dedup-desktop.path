@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch ~/.local/share/applications for duplicate ArtCraft .desktop files
+
+[Path]
+PathChanged=%h/.local/share/applications
+
+[Install]
+WantedBy=default.target

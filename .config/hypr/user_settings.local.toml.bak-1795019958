@@ -1,0 +1,50 @@
+# Private settings, git-ignored. Overrides user_settings.toml.
+
+[calendar]
+sources = [
+    "Personal|https://calendar.google.com/calendar/ical/daigonstar%40gmail.com/private-042d808668362cd68a826bb2423df5a1/basic.ics",
+    "Family|https://calendar.google.com/calendar/ical/family09738102672871189546%40group.calendar.google.com/private-410fb305f8bb621518b6db55ecfd3817/basic.ics"
+]
+
+[assistant]
+searxng_url = "http://127.0.0.1:8888"
+vision_model = "same"
+model = "hf.co/OBLITERATUS/Qwen3.8-27B-OBLITERATED:Q4_K_M"
+num_ctx = 32768
+
+[monitor]
+journal_window = "1 hour ago"
+
+[hyprdots]
+startup_disabled = ["bitwarden"]
+
+[cloud]
+cache_size_gb = 2
+cache_days = 5
+cache_mode = "writes"
+
+[power]
+lock_after = 20
+lock_screens = "DP-1"
+
+[hyprland]
+inactive_opacity = 0.95
+dim_inactive = true
+dim_strength = 0.2
+force_zero_scaling = true
+key_wakes = true
+resize_on_border = true
+kb_layout = "gb"
+
+[launcher]
+transparency = 25
+search_engine = "google"
+
+[theme]
+role_attention = "color1"
+role_text = "color7"
+gtk_theme = "Material-Black-Blueberry-3.38"
+override_wallpaper_luna = "/home/robb/Pictures/wallpapers/Bliss night.png"
+
+[lockscreen]
+background = "wallpaper_blur"

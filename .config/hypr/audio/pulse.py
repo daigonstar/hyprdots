@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import struct
 import subprocess
 import threading
@@ -37,9 +38,20 @@ def _volume(d: dict) -> int:
     return round(sum(levels) / len(levels)) if levels else 0
 
 
+def _behind(target) -> str | None:
+    """The node.name in a smart filter's target, which pactl shows as JSON (or PipeWire's looser form)."""
+    if not target:
+        return None
+    if isinstance(target, dict):
+        return target.get("node.name")
+    match = re.search(r'"?node\.name"?\s*[:=]\s*"([^"]*)"', str(target))
+    return match.group(1) if match else None
+
+
 def parse_devices(text: str) -> list[dict]:
     """pactl -f json list sinks (or sources) -> [{index, name, description, volume (0-150), mute, monitor, ours,
-    card, ports [(name, description, available)], port, state, icon, form}]."""
+    card, ports [(name, description, available)], port, state, icon, form, channels, behind}]. behind is the device an
+    equaliser of ours sits in front of (its smart-filter target), else None."""
     found = []
     for d in _load(text):
         if "name" not in d:
@@ -55,6 +67,8 @@ def parse_devices(text: str) -> list[dict]:
             "ours": name.startswith(OURS), "card": props.get("device.name", ""), "ports": ports,
             "port": d.get("active_port") or "", "state": d.get("state", ""),
             "icon": props.get("device.icon_name", ""), "form": props.get("device.form_factor", ""),
+            "channels": len([c for c in str(d.get("channel_map") or "").split(",") if c]) or 2,
+            "behind": _behind(props.get("filter.smart.target")),
         })
     return found
 
@@ -110,7 +124,8 @@ def parse_cards(text: str) -> list[dict]:
 
 
 def current(default: str, filter_node: str, filter_on: bool, filter_device: str | None) -> str:
-    """The device in use: the default one, or the one behind the app's filter when that is the default."""
+    """The device in use: the default one, or the one behind the app's filter when that is the default (the clean
+    microphone; the equalisers are smart filters, never the default)."""
     if default == filter_node and filter_on and filter_device:
         return filter_device
     return default
@@ -118,8 +133,8 @@ def current(default: str, filter_node: str, filter_on: bool, filter_device: str 
 
 def stand_in(devices: list[dict], default: str, filter_node: str, filter_on: bool, in_use: str) -> dict:
     """{device in use: the filter in front of it} while that filter is the default. The volume keys, the bar and the
-    volume pop-up all change the default, so the device's row shows and sets the filter's volume, not the card's own
-    level underneath, which nothing else shows."""
+    volume pop-up all change the default, so the device's row shows and sets the filter's volume; the card's own
+    level underneath gets a smaller slider of its own (pages.DeviceRow), since the two multiply."""
     if not filter_on or default != filter_node or in_use == filter_node:
         return {}
     found = next((d for d in devices if d["name"] == filter_node), None)

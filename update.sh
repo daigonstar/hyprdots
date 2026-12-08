@@ -382,6 +382,16 @@ apply_symlinks() {
   # Keep Thunar's "Open Terminal Here" working (stand-in helper in ~/.local/bin, keeps your chosen terminal)
   [[ -x "$DOTFILES_DIR/hypr/scripts/exo-terminal.sh" ]] && "$DOTFILES_DIR/hypr/scripts/exo-terminal.sh" || true
 
+  # Keep ArtCraft duplicate desktop entry watcher linked and active
+  if [[ -f "$DOTFILES_DIR/hypr/scripts/artcraft-dedup-desktop.py" && -f "$DOTFILES_DIR/systemd/user/artcraft-dedup-desktop.path" ]]; then
+    chmod +x "$DOTFILES_DIR/hypr/scripts/artcraft-dedup-desktop.py" || true
+    mkdir -p "$HOME/.config/systemd/user"
+    ln -sfn "$DOTFILES_DIR/systemd/user/artcraft-dedup-desktop.service" "$HOME/.config/systemd/user/artcraft-dedup-desktop.service" || true
+    ln -sfn "$DOTFILES_DIR/systemd/user/artcraft-dedup-desktop.path" "$HOME/.config/systemd/user/artcraft-dedup-desktop.path" || true
+    systemctl --user daemon-reload 2>/dev/null || true
+    systemctl --user enable --now artcraft-dedup-desktop.path 2>/dev/null || true
+  fi
+
   echo "Symlink and dotfile tasks complete."
 }
 

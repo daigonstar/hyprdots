@@ -588,6 +588,21 @@ else
     log "WARN" "Steam cleanup script not found: $STEAM_CLEANUP_SCRIPT. Skipping."
 fi
 
+# ArtCraft duplicate desktop entry cleanup: hide versioned AppImageLauncher
+# duplicates whenever ArtCraft installs or updates an app
+ARTCRAFT_DEDUP_SCRIPT="$DOTFILES_DIR/hypr/scripts/artcraft-dedup-desktop.py"
+if [[ -f "$ARTCRAFT_DEDUP_SCRIPT" ]]; then
+    echo "🧹 Setting up ArtCraft duplicate desktop entry watcher..."
+    run_cmd "chmod +x \"$ARTCRAFT_DEDUP_SCRIPT\""
+    run_cmd "mkdir -p \"$HOME/.config/systemd/user\""
+    run_cmd "ln -sfn \"$DOTFILES_DIR/systemd/user/artcraft-dedup-desktop.service\" \"$HOME/.config/systemd/user/artcraft-dedup-desktop.service\""
+    run_cmd "ln -sfn \"$DOTFILES_DIR/systemd/user/artcraft-dedup-desktop.path\" \"$HOME/.config/systemd/user/artcraft-dedup-desktop.path\""
+    run_cmd "systemctl --user daemon-reload"
+    run_cmd "systemctl --user enable --now artcraft-dedup-desktop.path"
+    run_cmd "systemctl --user start artcraft-dedup-desktop.service"
+    log "OK" "ArtCraft duplicate desktop entry watcher enabled"
+fi
+
 # PC health monitor for the Hyprland agent (flags problems via notifications)
 
 AGENT_MONITOR_SCRIPT="$DOTFILES_DIR/hypr/assistant/agent_monitor.py"
