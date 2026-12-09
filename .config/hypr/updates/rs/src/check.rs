@@ -31,6 +31,17 @@ pub struct Update {
 }
 
 impl Update {
+    /// `old → new`, said plainly where the versions do not say it: a Flatpak rebuilt at the same version, and a -git
+    /// package paru only knows has new commits
+    pub fn version_label(&self) -> String {
+        match (self.old.as_str(), self.new.as_str()) {
+            ("", new) => new.to_string(),
+            (old, "latest-commit") => format!("{old}  →  new commits"),
+            (old, new) if old == new => format!("{old}  ·  new build"),
+            (old, new) => format!("{old}  →  {new}"),
+        }
+    }
+
     /// Updated, it takes a restart to be in use (the same list as assistant/agent_monitor.py, plus the Surface kernel).
     pub fn needs_restart(&self) -> bool {
         self.source != Source::Flatpak && is_core(&self.name)
@@ -59,6 +70,8 @@ pub struct Check {
     pub updates: Vec<Update>,
     /// One line per source that could not be read
     pub errors: Vec<String>,
+    /// checkupdates failed, so there may be official updates that are not listed
+    pub official_failed: bool,
 }
 
 impl Check {
@@ -70,11 +83,27 @@ impl Check {
 /// Runs the three checks. Blocks for as long as they take (checkupdates syncs a copy of the databases).
 pub fn run() -> Check {
     let mut check = Check::default();
-    match output("checkupdates", &[]) {
+    // A database copy of our own: checkupdates gives up ("Cannot fetch updates") when another one, such as the bar's,
+    // is syncing the shared copy in /tmp at the same moment. In the cache, so the next check only fetches what changed.
+    let db = crate::app::cache_dir().join("checkup-db");
+    let checkupdates = || output_env("checkupdates", &[], &[("CHECKUPDATES_DB", db.to_string_lossy().as_ref())]);
+    let mut result = checkupdates();
+    if matches!(result, Ok((code, _)) if code != 0 && code != 2) {
+        // once more, for a mirror that did not answer in time
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        result = checkupdates();
+    }
+    match result {
         Ok((0, out)) => check.updates.extend(parse_arrows(&out, Source::Official)),
         Ok((2, _)) => {}
-        Ok((_, err)) => check.errors.push(format!("Official packages: {}", last_line(&err, "checkupdates failed"))),
-        Err(e) => check.errors.push(format!("Official packages: {e} (needs pacman-contrib)")),
+        Ok((_, err)) => {
+            check.official_failed = true;
+            check.errors.push(format!("Official packages: {}", last_line(&err, "checkupdates failed")));
+        }
+        Err(e) => {
+            check.official_failed = true;
+            check.errors.push(format!("Official packages: {e} (needs pacman-contrib)"));
+        }
     }
     if which("paru") {
         match output("paru", &["-Qua"]) {
@@ -145,8 +174,13 @@ fn which(program: &str) -> bool {
 
 /// Exit code and stdout, or stderr when it failed
 fn output(program: &str, args: &[&str]) -> Result<(i32, String), String> {
+    output_env(program, args, &[])
+}
+
+fn output_env(program: &str, args: &[&str], env: &[(&str, &str)]) -> Result<(i32, String), String> {
     let out = Command::new(program)
         .args(args)
+        .envs(env.iter().copied())
         .env_remove("LD_PRELOAD")
         .env("LC_ALL", "C")
         .output()
@@ -185,6 +219,16 @@ mod tests {
         assert_eq!((got[0].name.as_str(), got[0].old.as_str(), got[0].new.as_str()), ("Firefox", "134.0", "135.0"));
         assert_eq!((got[1].old.as_str(), got[1].new.as_str()), ("24.08", "24.08"));
         assert!(!got[1].needs_restart(), "a Flatpak runtime called mesa is not the system's");
+    }
+
+    #[test]
+    fn version_labels() {
+        let u =
+            |old: &str, new: &str| Update { source: Source::Aur, name: "x".into(), old: old.into(), new: new.into() };
+        assert_eq!(u("1.0", "1.1").version_label(), "1.0  →  1.1");
+        assert_eq!(u("3.2.8", "3.2.8").version_label(), "3.2.8  ·  new build");
+        assert_eq!(u("r5666.d1144f04-1", "latest-commit").version_label(), "r5666.d1144f04-1  →  new commits");
+        assert_eq!(u("", "24.08").version_label(), "24.08");
     }
 
     #[test]

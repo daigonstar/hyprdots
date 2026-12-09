@@ -42,6 +42,14 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// From what the check found. The official part also runs when its check failed (there may be updates it could not
+    /// see) and before AUR updates (they are built against the system, which has to be up to date first). Flatpak apps
+    /// alone do not need it, or a password.
+    pub fn new(official: usize, official_failed: bool, aur: usize, flatpak: usize) -> Plan {
+        let repo = if official > 0 || official_failed || aur > 0 { official.max(1) } else { 0 };
+        Plan { repo, aur, flatpak }
+    }
+
     pub fn stages(&self) -> Vec<Stage> {
         let mut s = Vec::new();
         if self.repo > 0 {
@@ -110,6 +118,8 @@ static STEP: LazyLock<Regex> = LazyLock::new(|| {
 });
 static CHECKING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\(\s*\d+/\s*\d+\)\s+(checking|loading)\b").unwrap());
 static MAKING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^==> Making package: (\S+)").unwrap());
+static SOURCES: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^==> (Retrieving sources|Starting (prepare|pkgver|build)\(\))").unwrap());
 static FLATPAK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(Updating|Installing)\s+(\d+)/(\d+)(?:[^\d%]*(\d+)%)?").unwrap());
 /// What a program prints when it stops for an answer: sudo's password, pacman's and paru's questions, a pager
@@ -130,6 +140,11 @@ pub struct Tracker {
     tail: Vec<u8>,
     waiting: bool,
     aur_built: usize,
+    aur_installed: usize,
+    /// The AUR packages being updated, to tell them from build dependencies paru installs on the way
+    aur_names: Vec<String>,
+    /// The package makepkg is on
+    building: String,
     /// Packages pacman upgraded or installed, in order
     pub changed: Vec<String>,
 }
@@ -145,8 +160,17 @@ impl Tracker {
             tail: Vec::new(),
             waiting: false,
             aur_built: 0,
+            aur_installed: 0,
+            aur_names: Vec::new(),
+            building: String::new(),
             changed: Vec::new(),
         }
+    }
+
+    /// The names of the AUR updates (paru -Qua), so only they move the AUR part of the bar when they are installed
+    pub fn with_aur_names(mut self, names: Vec<String>) -> Tracker {
+        self.aur_names = names;
+        self
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
@@ -251,23 +275,47 @@ impl Tracker {
         }
     }
 
-    /// paru: fetch the PKGBUILDs, makepkg each package, then pacman installs them
+    /// paru: fetch the PKGBUILDs, then for each package makepkg builds it and pacman installs it, with any build
+    /// dependencies installed on the way. Each package is 85% building and 15% installing of its share.
     fn aur_line(&mut self, text: &str) {
         let n = self.plan.aur.max(1);
+        let k = (self.aur_built + 1).min(n);
         if let Some(m) = MAKING.captures(text) {
-            let k = (self.aur_built + 1).min(n);
-            let name = m[1].to_string();
-            self.set(0.85 * ratio(self.aur_built.min(n), n), &format!("Building {name} ({k} of {n})"));
+            self.building = m[1].to_string();
+            let status = format!("Building {} ({k} of {n})", self.building);
+            self.set(self.aur_part(), &status);
+        } else if let Some(m) = SOURCES.captures(text) {
+            let status = if m[1].starts_with("Retrieving") {
+                format!("Fetching sources for {} ({k} of {n})", self.building)
+            } else {
+                format!("Building {} ({k} of {n})", self.building)
+            };
+            self.set(self.aur_part(), &status);
         } else if text.starts_with("==> Finished making:") {
             self.aur_built += 1;
-            self.part = 0.85 * ratio(self.aur_built.min(n), n);
+            self.part = self.part.max(self.aur_part());
         } else if let Some(m) = STEP.captures(text) {
-            self.step(&m, 0.85, 0.15);
-        } else if text.contains("Downloading PKGBUILDs") || text.starts_with("Cloning ") {
+            let name = m[4].to_string();
+            let ours = self.aur_names.is_empty() || self.aur_names.contains(&name);
+            if ours && &m[3] != "removing" {
+                self.aur_installed += 1;
+                if !self.changed.contains(&name) {
+                    self.changed.push(name.clone());
+                }
+                self.set(self.aur_part(), &format!("Installing {name}"));
+            } else {
+                self.set(self.part, &format!("Installing {name} (needed to build)"));
+            }
+        } else if text.contains("Downloading PKGBUILDs") {
             self.set(self.part, "Fetching AUR packages");
         } else if text.contains("there is nothing to do") {
             self.set(1.0, "Nothing to do");
         }
+    }
+
+    fn aur_part(&self) -> f64 {
+        let n = self.plan.aur.max(1);
+        (0.85 * self.aur_built.min(n) as f64 + 0.15 * self.aur_installed.min(n) as f64) / n as f64
     }
 
     fn flatpak_line(&mut self, text: &str) {
@@ -296,8 +344,10 @@ impl Tracker {
         self.set(base + span * ratio(i, n), &format!("{verb} {name} ({i} of {n})"));
     }
 
+    /// The bar only moves forward within a part: a later line that reads as less done (a dependency installed part way)
+    /// does not take it back
     fn set(&mut self, part: f64, status: &str) {
-        self.part = part.clamp(0.0, 1.0);
+        self.part = self.part.max(part.clamp(0.0, 1.0));
         self.status = status.to_string();
     }
 }
@@ -370,6 +420,41 @@ mod tests {
         // A progress line that is redrawn in place is not a question
         t.feed(b" a-1.0-1-x86_64   [####    ]  50%");
         assert!(!t.waiting());
+    }
+
+    #[test]
+    fn aur_packages_are_built_and_installed_one_by_one() {
+        // paru installs each package straight after building it, and build dependencies on the way
+        let plan = Plan { repo: 0, aur: 2, flatpak: 1 };
+        let mut t = Tracker::new(plan).with_aur_names(vec!["artcraft-launcher-bin".into(), "waybar-cava-git".into()]);
+        let aur_share = 8.0 / 9.5;
+        t.feed(b"\x1b]7777;stage=aur\x07\n:: Downloading PKGBUILDs...\n");
+        assert_eq!(t.status(), "Fetching AUR packages");
+        t.feed(b"(1/1) installing cava    [####] 100%\n");
+        assert_eq!(t.status(), "Installing cava (needed to build)");
+        assert_eq!(t.fraction(), 0.0);
+        t.feed(
+            b"==> Making package: artcraft-launcher-bin 0.20.9-1 (Wed)\n==> Finished making: artcraft-launcher-bin\n",
+        );
+        t.feed(b"(1/1) upgrading artcraft-launcher-bin   [####] 100%\n");
+        assert!((t.fraction() - aur_share * 0.5).abs() < 1e-9, "{}", t.fraction());
+        t.feed(b"==> Making package: waybar-cava-git r5670-1 (Wed)\n==> Retrieving sources...\n");
+        assert_eq!(t.status(), "Fetching sources for waybar-cava-git (2 of 2)");
+        t.feed(b"==> Starting build()...\n");
+        assert_eq!(t.status(), "Building waybar-cava-git (2 of 2)");
+        assert!((t.fraction() - aur_share * 0.5).abs() < 1e-9, "still half way while the second builds");
+        t.feed(b"==> Finished making: waybar-cava-git\n(1/1) upgrading waybar-cava-git\n");
+        assert!((t.fraction() - aur_share).abs() < 1e-9);
+        assert_eq!(t.changed, ["artcraft-launcher-bin", "waybar-cava-git"]);
+    }
+
+    #[test]
+    fn the_official_part_runs_when_it_could_not_be_checked_or_before_the_aur() {
+        assert_eq!(Plan::new(0, true, 0, 1).stages(), [Stage::Repo, Stage::Flatpak]);
+        assert_eq!(Plan::new(0, false, 2, 1).stages(), [Stage::Repo, Stage::Aur, Stage::Flatpak]);
+        assert_eq!(Plan::new(0, false, 0, 1).stages(), [Stage::Flatpak], "no password for Flatpak alone");
+        assert_eq!(Plan::new(5, false, 0, 0).repo, 5);
+        assert!(Plan::new(0, false, 0, 0).stages().is_empty());
     }
 
     #[test]

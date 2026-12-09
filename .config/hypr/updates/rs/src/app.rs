@@ -49,6 +49,11 @@ const TOUCH_CSS: &str = "
 .updates .update { padding: 8px 0; }
 ";
 
+pub fn cache_dir() -> PathBuf {
+    let cache = std::env::var_os("XDG_CACHE_HOME").filter(|c| !c.is_empty()).map(PathBuf::from);
+    cache.unwrap_or_else(|| home().join(".cache")).join("hyprdots")
+}
+
 pub fn home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"))
 }
@@ -447,7 +452,7 @@ impl Ui {
                     tag.set_tooltip_text(Some("Takes a restart to be in use"));
                     row.append(&tag);
                 }
-                let version = if u.old.is_empty() { u.new.clone() } else { format!("{}  →  {}", u.old, u.new) };
+                let version = u.version_label();
                 row.append(
                     &gtk::Label::builder()
                         .label(version)
@@ -463,7 +468,8 @@ impl Ui {
         for e in &check.errors {
             self.list.append(&gtk::Label::builder().label(e).xalign(0.0).wrap(true).css_classes(["error"]).build());
         }
-        self.update_btn.set_sensitive(n > 0);
+        // a failed official check may hide updates, so Update now still runs pacman then
+        self.update_btn.set_sensitive(n > 0 || check.official_failed);
         *self.check.borrow_mut() = check;
     }
 
@@ -477,9 +483,12 @@ impl Ui {
             self.show_status("Checking for updates first…", false);
             return;
         }
-        let plan = {
+        let (plan, aur_names) = {
             let c = self.check.borrow();
-            Plan { repo: c.count(Source::Official), aur: c.count(Source::Aur), flatpak: c.count(Source::Flatpak) }
+            let plan =
+                Plan::new(c.count(Source::Official), c.official_failed, c.count(Source::Aur), c.count(Source::Flatpak));
+            let names = c.updates.iter().filter(|u| u.source == Source::Aur).map(|u| u.name.clone()).collect();
+            (plan, names)
         };
         if plan.stages().is_empty() {
             self.show_status("Nothing to update", false);
@@ -555,7 +564,7 @@ impl Ui {
             },
         );
 
-        *self.run.borrow_mut() = Some(Run { tracker: Tracker::new(plan), pty, master, size });
+        *self.run.borrow_mut() = Some(Run { tracker: Tracker::new(plan).with_aur_names(aur_names), pty, master, size });
         self.update_btn.set_sensitive(false);
         self.update_btn.set_label("Updating…");
         self.refresh_btn.set_sensitive(false);
