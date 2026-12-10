@@ -1159,8 +1159,14 @@ class _PublicHTTPSHandler(urllib.request.HTTPSHandler):
     def https_open(self, req):
         return self.do_open(_PublicHTTPSConnection, req, context=self._context)
 
-# With a proxy configured the proxy resolves the name, so the connection cannot be pinned here.
-_web_opener = (urllib.request.build_opener(_PublicRedirects) if urllib.request.getproxies()
+def _web_proxied():
+    """True when an http or https proxy is set. Only those count: no_proxy on its own (which many setups export) or a
+    proxy for another scheme leaves connections direct, and those must stay pinned."""
+    return any(urllib.request.getproxies().get(scheme) for scheme in ("http", "https"))
+
+# With a proxy configured the proxy resolves the name, so the connection cannot be pinned here; the address is still
+# checked before each request and each redirect (_check_public_url).
+_web_opener = (urllib.request.build_opener(_PublicRedirects) if _web_proxied()
                else urllib.request.build_opener(_PublicRedirects, _PublicHTTPHandler, _PublicHTTPSHandler))
 
 class WebSkip(Exception):
@@ -2812,7 +2818,7 @@ READ_ONLY_COMMANDS = {
     "grep", "nproc", "findmnt", "checkupdates",
     "which", "whereis", "getent", "lsof", "pgrep", "vmstat", "iostat", "mpstat",
     "lsns", "lsattr", "getfacl", "readlink", "realpath", "basename", "dirname",
-    "echo", "printf", "cut", "tr", "tac", "nl", "column", "jq", "diff", "cmp", "md5sum",
+    "echo", "printf", "cut", "tr", "tac", "nl", "column", "diff", "cmp", "md5sum",
     "sha1sum", "sha256sum", "b2sum", "strings", "hexdump", "od",
     "glxinfo", "vainfo", "clinfo", "lsb_release", "pactree",
     "vercmp", "lslocks", "lsipc", "pstree", "w", "last", "groups", "locale",
@@ -2832,8 +2838,8 @@ SAFE_SUBCOMMANDS = {
     "loginctl": {"list-sessions", "list-users", "list-seats", "session-status",
                  "show-session", "user-status", "show-user", "seat-status"},
     "resolvectl": {"status", "query", "statistics", "dns", "domain"},
-    "docker": {"ps", "images", "logs", "inspect", "stats", "info", "version", "top", "port", "history"},
-    "podman": {"ps", "images", "logs", "inspect", "stats", "info", "version", "top", "port", "history"},
+    "docker": {"ps", "images", "logs", "stats", "info", "version", "top", "port", "history"},
+    "podman": {"ps", "images", "logs", "stats", "info", "version", "top", "port", "history"},
     "ollama": {"list", "ps", "show"},
     "pactl": {"info", "list", "stat"},
     "wpctl": {"status", "inspect"},
@@ -2841,7 +2847,7 @@ SAFE_SUBCOMMANDS = {
     "systemd-analyze": {"blame", "critical-chain", "time", "verify", "security"},
     "udevadm": {"info"},
     "git": {"status", "log", "diff", "show", "ls-files", "blame", "describe", "rev-parse",
-            "remote", "shortlog", "ls-remote", "grep", "branch"},
+            "remote", "shortlog", "grep", "branch"},
     "localectl": {"status"},
     "busctl": {"list", "status", "tree"},
     "upower": set(),
@@ -2914,12 +2920,23 @@ BLOCKED_PATHS = [os.path.join(HOME, p) for p in (
     ".docker/config.json", ".npmrc", ".pypirc", ".mozilla", ".zen", ".config/chromium", ".config/google-chrome",
     ".config/BraveSoftware", ".config/vesktop", ".config/discord", ".bash_history", ".zsh_history",
     ".python_history", ".local/share/fish/fish_history",
+    # Flatpak apps keep their own profiles here (Firefox, Chromium, Discord, Bitwarden, Signal...)
+    ".var/app", ".config/Bitwarden", ".thunderbird", ".config/Signal", ".config/Element",
+    ".local/share/TelegramDesktop", ".cache/mozilla", ".cache/chromium", ".cache/google-chrome",
+    ".cache/BraveSoftware", ".librewolf", ".floorp", ".config/vivaldi", ".config/microsoft-edge",
 )] + ["/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/sudoers.d", "/etc/ssh", "/root"]
 # Dotfiles repo: its files are the live desktop config (symlinked into ~/.config), so changes there
 # are treated like changes to a dotfile.
-PROTECTED_DIRS = [os.path.join(HOME, "hyprdots")]
+def _dotfiles_repo():
+    """Where the dotfiles repo really is: ~/.config/hypr links into it, so this file's real path says, wherever it
+    was cloned."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
+    return root if os.path.isdir(os.path.join(root, ".git")) else None
+
+PROTECTED_DIRS = sorted({os.path.join(HOME, "hyprdots"), *filter(None, [_dotfiles_repo()])})
 BLOCKED_NAMES = {".env", ".netrc", ".git-credentials", "id_rsa", "id_ed25519", "id_ecdsa", "shadow", "calendar_sources.txt", "user_settings.local.toml"}
 BLOCKED_SUFFIXES = (".pem", ".key")
+BLOCKED_PREFIXES = ("user_settings.local.toml", "calendar_sources.txt")  # and every backup or copy of them
 
 def _is_pathlike(arg):
     return "/" in arg or arg.startswith(("~", "."))
@@ -2936,12 +2953,13 @@ def _touches_blocked_path(argv):
             continue
         value = arg.split("=", 1)[1] if arg.startswith("-") else arg
         name = os.path.basename(value.rstrip("/"))
-        if name in BLOCKED_NAMES or value.endswith(BLOCKED_SUFFIXES):
+        if name in BLOCKED_NAMES or name.startswith(BLOCKED_PREFIXES) or value.endswith(BLOCKED_SUFFIXES):
             return True
         if not _is_pathlike(value):
             continue
         path = os.path.realpath(os.path.expanduser(value))
-        if re.fullmatch(r"/proc/(\d+|self|thread-self)(/task/\d+)?/environ", path):  # another program's secrets
+        # another program's secrets: its environment, or a password passed on its command line
+        if re.fullmatch(r"/proc/(\d+|self|thread-self)(/task/\d+)?/(environ|cmdline)", path):
             return True
         for blocked in BLOCKED_PATHS:
             if path == blocked or path.startswith(blocked + "/"):
@@ -3062,6 +3080,30 @@ def _ip_read_only(args):
 # options that pick what to show are allowed (-P/--pager, -H/--html and friends run other programs)
 MAN_FLAGS = {"-k", "-f", "-a", "-w", "-s", "--apropos", "--whatis", "--where", "--all", "--sections"}
 
+# Settings in a repository's own .git/config that make a "read" such as git status or git diff start a program. A repo
+# that was downloaded can set any of them, so in such a repo git always asks first. The user's own global and system
+# config are trusted (git-lfs puts its filter there).
+GIT_RUNS_PROGRAM_RE = re.compile(r"^(core\.fsmonitor|core\.sshcommand|core\.gitproxy|core\.pager|core\.editor|"
+                                 r"diff\.external|diff\..+\.(command|textconv)|filter\..+\.(clean|smudge|process)|"
+                                 r"remote\..+\.(uploadpack|receivepack|proxy)|pager\..+|interactive\.difffilter|"
+                                 r"credential\..*helper|gpg\..*program|include(if\..+)?\.path)=", re.I)
+
+def _git_repo_runs_programs(repo=None):
+    """True when the repository (at repo, or the current folder) has its own setting that would run a program, or
+    when that cannot be checked."""
+    try:
+        r = subprocess.run(["git", *(["-C", repo] if repo else []), "config", "--list", "--show-scope", "--includes"],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    for line in r.stdout.splitlines():
+        scope, _, entry = line.partition("\t")
+        if scope in ("local", "worktree", "command") and GIT_RUNS_PROGRAM_RE.match(entry):
+            value = entry.split("=", 1)[1].strip().lower()
+            if value not in ("", "false", "0", "cat", "less"):
+                return True
+    return False
+
 def _is_read_only(argv):
     base = os.path.basename(argv[0])
     args = argv[1:]
@@ -3073,12 +3115,13 @@ def _is_read_only(argv):
     if base == "git":
         # Allow only the options that pick the repo or turn off the pager before the subcommand (-c, --exec-path,
         # --git-dir and the rest ask)
-        cleaned, skip = [], False
+        cleaned, skip, repo = [], False, None
         for i, a in enumerate(args):
             if skip:
                 skip = False
             elif a == "-C":
                 skip = True
+                repo = args[i + 1] if i + 1 < len(args) else None
             elif a == "--no-pager":
                 continue
             elif a.startswith("-") and not cleaned:
@@ -3087,6 +3130,8 @@ def _is_read_only(argv):
                 cleaned.append(a)
         args = cleaned
         if not args or args[0] not in SAFE_SUBCOMMANDS["git"]:
+            return False
+        if _git_repo_runs_programs(repo):  # status runs core.fsmonitor, diff runs diff.external: not a read there
             return False
         if _denied(args[1:], "O", GIT_FORBIDDEN_LONG) or any(a.startswith("-O") for a in args):
             return False
@@ -3125,6 +3170,8 @@ def _is_read_only(argv):
         return base == "rocm-smi" or not positional
     short_flags = "".join(a[1:] for a in args if a.startswith("-") and not a.startswith("--"))
     positional = [a for a in args if not a.startswith("-")]
+    if base == "jq":  # env and $ENV print every environment variable, tokens included
+        return not any(re.search(r"\benv\b|\$ENV\b|\$__loc__|input_filename", a) for a in args)
     if base == "printenv":  # named variables only, and not ones that look like secrets
         return bool(positional) and len(positional) == len(args) and not any(SECRET_NAME_RE.search(a) for a in positional)
     if base == "lshw":  # single-dash words; -dump writes a file
@@ -3457,34 +3504,53 @@ FALLBACK_RE = re.compile(r"\s*\|\|\s*(?:true|:|echo\s+(?:\"[^\"`$]*\"|'[^']*'|[\
 # $VAR, ${...}, $(...) and backticks, which bash -c would expand; a "$" ending a quoted regex ("target$") is literal
 SHELL_EXPANSION_RE = re.compile(r"\$(?=[\w{(@*#?!$-])|`")
 
-def _read_only_chain(command):
-    """True for reads chained with &&, || or ; (systemctl cat x && ls /etc/x.d): every part is a read-only pipeline and
-    nothing else needs a shell (no redirects, $ or backticks, subshells or background jobs), so bash -c runs exactly
-    the reads that were checked."""
+def _safe_chain(command):
+    """For reads chained with &&, || or ; (systemctl cat x && ls /etc/x.d): (the command to run, every argv in it) when
+    every part is a read-only pipeline and nothing else needs a shell (no redirects, $ or backticks, subshells or
+    background jobs), else None.
+
+    The command to run is rebuilt from the checked arguments, each quoted, with ~ and globs already expanded here. So
+    bash -c runs exactly what was checked: it cannot expand a glob or a brace into a path that was never looked at
+    (cat ~/.ss[h]/id_ed2551[9] is checked, and run, as cat /home/you/.ssh/id_ed25519)."""
     if SHELL_EXPANSION_RE.search(re.sub(r"'[^']*'", "", command)):
-        return False
+        return None
     lexer = shlex.shlex(STDERR_NOISE_RE.sub("", command), posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     try:
         tokens = list(lexer)
     except ValueError:
-        return False
-    parts, current = [], []
+        return None
+    parts, ops, current = [], [], []
     for token in tokens:
         if token in ("&&", "||", ";"):
             parts.append(current)
+            ops.append(token)
             current = []
         elif set(token) <= set("();<>|&") and token != "|":
-            return False
+            return None
         else:
             current.append(shlex.quote(token) if token != "|" else token)
     parts.append(current)
     if len(parts) < 2 or any(not p for p in parts):
-        return False
+        return None
+    rebuilt, argvs = [], []
     try:
-        return all(all(_is_read_only(argv) for argv in _parse_pipeline(" ".join(p))) for p in parts)
+        for part in parts:
+            stages = _parse_pipeline(" ".join(part))
+            if not all(_is_read_only(argv) for argv in stages):
+                return None
+            argvs.extend(stages)
+            rebuilt.append(" | ".join(" ".join(shlex.quote(a) for a in argv) for argv in stages))
     except ValueError:
-        return False
+        return None
+    text = rebuilt[0]
+    for op, part in zip(ops, rebuilt[1:]):
+        text += f" {op} {part}"
+    return text, argvs
+
+def _read_only_chain(command):
+    """True for reads chained with &&, || or ; that can run without asking (see _safe_chain)."""
+    return _safe_chain(command) is not None
 
 def _parse_pipeline(command):
     command = FALLBACK_RE.sub("", STDERR_NOISE_RE.sub("", command))
@@ -3573,17 +3639,23 @@ def tool_run_command(command):
     except ValueError:
         # &&, ;, redirects, $(), globs etc. need a real shell, so the user must approve the exact command, unless it is
         # only reads chained together
-        stages = [["bash", "-c", command]]
-        if not _read_only_chain(command):
+        # A read-only chain runs as rebuilt from its checked, quoted arguments, so bash cannot expand anything new
+        safe = _safe_chain(command)
+        stages = [["bash", "-c", safe[0] if safe else command]]
+        if not safe:
             reasons.append("uses shell features")
+    else:
+        safe = None
 
+    inspect = [["x", *argv] for argv in safe[1]] if safe else stages
     for argv in stages:
         if _runs_escalation(argv):
             reasons.append("runs with elevated privileges")
-        inspect_argv = ["x"] + command.split() if argv[0] == "bash" else argv
-        # Reads count too: a key printed by cat ends up in the model's context
-        if _touches_blocked_path(inspect_argv):
-            reasons.append("touches a sensitive path (keys/credentials)")
+        if argv[:2] == ["bash", "-c"] and not safe:
+            inspect.append(["x"] + command.split())
+    # Reads count too: a key printed by cat ends up in the model's context
+    if any(_touches_blocked_path(argv) for argv in inspect):
+        reasons.append("touches a sensitive path (keys/credentials)")
 
     if UNIT_PATH_RE.search(command + " ") or SYSTEMCTL_CHANGE_RE.search(command):
         problems = _lint_unit_text(command.replace("\\n", "\n"))
