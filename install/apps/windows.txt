@@ -1,5 +1,5 @@
 # title: Windows apps
-# about: WinBoat, which runs Windows in a container, with Docker and FreeRDP
+# about: WinBoat, which runs Windows in a container, with Docker and FreeRDP. Puts you in the docker group, which is as strong as root
 docker
 freerdp
 winboat

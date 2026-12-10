@@ -216,7 +216,9 @@ def from_pattern(pattern: str) -> tuple[str, str]:
         return text if not re.search(special, re.sub(r"\\.", "", body).replace(".", "")) else None
     for regex, kind in ((r"\^\((.*)\)\$", "exact"), (r"\^(.*)\.\*\$", "starts"), (r"\^(.*)\$", "exact"), (r"\.\*(.*)\.\*", "contains")):
         m = re.fullmatch(regex, pattern)
-        if m and plain(m[1]) is not None:
+        # Not for an empty name (^$ matches a window with no title): empty text means "any" to the wizard, so it
+        # would quietly widen the rule; as a pattern it is kept as it is
+        if m and plain(m[1]):
             return kind, plain(m[1])
     return "pattern", pattern
 

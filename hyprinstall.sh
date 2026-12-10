@@ -460,9 +460,10 @@ for svc in "${SERVICES[@]}"; do
   run_cmd "sudo systemctl enable --now $svc.service" || log "WARN" "Could not enable $svc.service"
 done
 
-# WinBoat runs Windows in a docker container; the user must be in the docker group
+# WinBoat runs Windows in a docker container; the user must be in the docker group. That group can start a container
+# with the whole disk mounted, so it is as strong as root without a password: said here and on the choice itself.
 if chose_group windows && ! id -nG "$USER" | tr ' ' '\n' | grep -qx docker; then
-  run_cmd "sudo usermod -aG docker \"$USER\"" && log "INFO" "Added $USER to the docker group (log out and back in for it to apply)"
+  run_cmd "sudo usermod -aG docker \"$USER\"" && log "WARN" "Added $USER to the docker group for WinBoat (log out and back in for it to apply). Programs you run can now act as root without a password; undo with: sudo gpasswd -d $USER docker"
 fi
 
 mark step assistant
@@ -771,9 +772,16 @@ log "INFO" "DaigonStar Hyprdots setup completed."
 echo "DaigonStar Hyprdots setup completed."
 # The interface offers this on its last screen, so it can be your choice when to leave this session
 [[ -z "${HYPRINSTALL_TUI:-}" ]] || exit 0
-sleep 3
-echo "Restarting SDDM to apply changes..."
-sleep 2
-run_cmd "sudo systemctl restart sddm"
+# Restarting the login screen ends every graphical session, including one this may be running in, so it is asked
+if [[ -t 0 ]] && [[ "$DRY_RUN" != "true" ]]; then
+  read -r -p "Restart the login screen now? This closes any open desktop session and unsaved work. [y/N] " answer
+  if [[ "$answer" =~ ^[Yy] ]]; then
+    run_cmd "sudo systemctl restart sddm"
+  else
+    echo "Reboot or run 'sudo systemctl restart sddm' when you are ready."
+  fi
+else
+  echo "Reboot, or run 'sudo systemctl restart sddm', to start the new login screen."
+fi
 
 exit 0

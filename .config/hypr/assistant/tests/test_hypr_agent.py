@@ -75,7 +75,7 @@ class AuditItem7(unittest.TestCase):
     def test_everyday_reads_still_run_without_asking(self):
         for command in ("systemctl status sshd", "systemctl -n 50 status x --no-pager", "systemctl --failed",
                         "systemctl show -p ActiveState x", "hyprctl -j clients", "docker ps", "git -C ~/x log --oneline -5",
-                        "git log -p", "git ls-remote origin", "journalctl -b -p err -n 100 --no-pager", "dmesg -T",
+                        "git log -p", "journalctl -b -p err -n 100 --no-pager", "dmesg -T",
                         "sort -rh", "date +%F", "date -d tomorrow +%A", "file -i x", "nmcli", "nmcli device status",
                         "nmcli dev wifi list", "nmcli -t -f NAME,TYPE con show", "nmcli c show --active", "ip a",
                         "ip -br addr", "ip route get 1.1.1.1", "ip n", "awk -F: {print}", "vulkaninfo --summary",
@@ -275,6 +275,63 @@ class HabitualShellBits(unittest.TestCase):
         for command in ("ls /x || rm -rf ~", "ls /x || echo \"$(id)\"", "cat x 2>/tmp/out", "ls && rm x"):
             with self.assertRaises(ValueError):
                 a._parse_pipeline(command)
+
+
+class ReviewFixes(unittest.TestCase):
+    """Gaps found in the December 2026 review."""
+    def setUp(self):
+        self.key = write(".ssh/id_ed25519", "SECRET KEY")
+        self.asked = []
+
+    def run_unasked(self, command):
+        def confirm(question, **_):
+            self.asked.append(question)
+            return False
+        with mock.patch.object(a, "_confirm", confirm):
+            return a.tool_run_command(command)
+
+    def test_a_glob_in_a_chain_cannot_reach_a_key(self):
+        for command in ("cat ~/.ss[h]/id_ed2551[9] ; true", "cat ~/.ss?/id_ed2551? && true",
+                        "head ~/.ssh/id_ed2551* || true"):
+            self.asked.clear()
+            out = self.run_unasked(command)
+            self.assertNotIn("SECRET KEY", out, command)
+            self.assertTrue(self.asked, command)
+
+    def test_a_brace_in_a_chain_is_not_expanded(self):
+        self.assertNotIn("SECRET KEY", self.run_unasked("cat ~/.ss{h,x}/id_ed25519 ; true"))
+
+    def test_a_chain_runs_as_checked(self):
+        command, argvs = a._safe_chain("ls ~/.ssh* ; echo {a,b}")
+        self.assertIn(["echo", "{a,b}"], argvs)
+        self.assertIn("'{a,b}'", command)
+
+    def test_git_in_a_repo_whose_config_runs_programs_asks(self):
+        repo = tempfile.mkdtemp()
+        os.system(f"git init -q {repo}")
+        self.assertTrue(a._is_read_only(["git", "-C", repo, "status"]))
+        marker = os.path.join(repo, "ran")
+        for key, value in (("core.fsmonitor", f"touch {marker}; false"), ("diff.external", f"touch {marker}")):
+            os.system(f"git -C {repo} config {key} '{value}'")
+            self.assertFalse(a._is_read_only(["git", "-C", repo, "status"]), key)
+            os.system(f"git -C {repo} config --unset {key}")
+        self.assertFalse(os.path.exists(marker))
+        self.assertFalse(a._is_read_only(["git", "ls-remote", "origin"]))
+
+    def test_environment_and_private_copies_are_not_read_unasked(self):
+        self.assertFalse(a._is_read_only(["jq", "-n", "env"]))
+        self.assertFalse(a._is_read_only(["jq", "-n", "$ENV.HOME"]))
+        self.assertTrue(a._is_read_only(["jq", ".name", "x.json"]))
+        self.assertFalse(a._is_read_only(["docker", "inspect", "x"]))
+        for path in ("~/.config/hypr/user_settings.local.toml.bak-1795019958", "~/.var/app/org.mozilla.firefox/x",
+                     "/proc/1/cmdline", "~/.config/Bitwarden/data.json"):
+            self.assertTrue(a._touches_blocked_path(["cat", path]), path)
+
+    def test_no_proxy_alone_keeps_connections_pinned(self):
+        with mock.patch.dict(os.environ, {"no_proxy": "localhost"}, clear=False):
+            for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+                os.environ.pop(name, None)
+            self.assertFalse(a._web_proxied())
 
 
 class Notes(unittest.TestCase):

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ctypes
 import html
+import urllib.parse
 import math
 import os
 import random
@@ -696,7 +697,11 @@ def inline_markup(text):
         links = []
 
         def keep(label, url):
-            links.append(f'<a href="{html.escape(url)}">{html.escape(label, quote=False)}</a>')
+            # A link written as [label](url) also shows where it goes, so a label cannot pass for another site
+            host = urllib.parse.urlsplit(url).hostname or ""
+            shown = "" if label == url or not host or host in label else \
+                f' <span alpha="60%" size="small">({html.escape(host.removeprefix("www."), quote=False)})</span>'
+            links.append(f'<a href="{html.escape(url)}">{html.escape(label, quote=False)}</a>{shown}')
             return f"\x00{len(links) - 1}\x00"
         part = LINK_RE.sub(lambda m: keep(m.group(1), m.group(2)), part)
         part = URL_RE.sub(lambda m: keep(m.group(0), m.group(0)), part)
