@@ -152,10 +152,19 @@ class Helper(unittest.TestCase):
 
     def test_helper_is_run_through_pkexec(self):
         done = mock.Mock(returncode=0, stdout="Renamed to Dee's Desktop.\n", stderr="")
-        with mock.patch("shutil.which", return_value="/usr/bin/pkexec"), mock.patch("subprocess.run", return_value=done) as run:
+        with mock.patch("shutil.which", return_value="/usr/bin/pkexec"), mock.patch("subprocess.run", return_value=done) as run, \
+                mock.patch.object(computer.Path, "is_file", return_value=True):
             self.assertEqual(computer.helper("ntp", "on"), (True, "Renamed to Dee's Desktop."))
-        self.assertEqual(run.call_args[0][0][0], "pkexec")
-        self.assertTrue(run.call_args[0][0][2].endswith("computer_helper.py"))
+        # The root-owned copy, never the one in the home folder, with Python isolated from the user's paths
+        self.assertEqual(run.call_args[0][0][:4], ["pkexec", "/usr/bin/python3", "-I", "/usr/local/lib/hyprdots/computer_helper.py"])
+
+    def test_no_root_helper_means_no_password_prompt(self):
+        with mock.patch("shutil.which", return_value="/usr/bin/pkexec"), mock.patch("subprocess.run") as run, \
+                mock.patch.object(computer.Path, "is_file", return_value=False):
+            ok, message = computer.helper("ntp", "on")
+        self.assertFalse(ok)
+        self.assertIn("power.sh", message)
+        run.assert_not_called()
 
 
 if __name__ == "__main__":

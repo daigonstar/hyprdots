@@ -249,7 +249,9 @@ main() {
 # The CPU, graphics card and RAM limits service runs a root-owned copy, so a newer one needs sudo to go in
 update_power_service() {
   [[ "${SKIP_PACKAGES:-0}" == "1" ]] && return 0
-  cmp -s "$repo_root/install/power/powerd.py" /usr/local/lib/hyprdots/powerd.py && return 0
+  cmp -s "$repo_root/install/power/powerd.py" /usr/local/lib/hyprdots/powerd.py &&
+    cmp -s "$repo_root/.config/hypr/settings/hyprsettings/computer_helper.py" /usr/local/lib/hyprdots/computer_helper.py &&
+    cmp -s "$repo_root/.config/hypr/settings/hyprsettings/net_helper.py" /usr/local/lib/hyprdots/net_helper.py && return 0
   if [[ -t 0 ]]; then
     sudo bash "$repo_root/install/power.sh" || echo "Could not update the power service: run sudo $repo_root/install/power.sh" >&2
   else

@@ -10,7 +10,7 @@ from pathlib import Path
 
 SERVICE = Path("/usr/local/lib/hyprdots/powerd.py")
 STATUS = Path("/run/hyprdots-power/status.json")
-INSTALL = "sudo ~/hyprdots/install/power.sh"
+INSTALL = 'sudo bash "$(readlink -f ~/.config/hypr)/../../install/power.sh"'
 
 MODES = (
     ("full", "Full speed", "As the PC was made to run: boost on and the graphics card at its full power. The heat guard still steps in."),
@@ -37,7 +37,7 @@ def change(**settings) -> tuple[bool, str]:
         return False, "pkexec (polkit) is needed to change this."
     args = [f"{k}={('on' if v else 'off') if isinstance(v, bool) else v}" for k, v in settings.items()]
     try:
-        p = subprocess.run(["pkexec", "/usr/bin/python3", str(SERVICE), "set", *args], capture_output=True, text=True, timeout=120)
+        p = subprocess.run(["pkexec", "/usr/bin/python3", "-I", str(SERVICE), "set", *args], capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.SubprocessError) as e:
         return False, str(e)
     if p.returncode in (126, 127):

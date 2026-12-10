@@ -18,7 +18,7 @@ class PowerPage(unittest.TestCase):
         done = mock.Mock(returncode=0, stdout="Saved.\n", stderr="")
         with mock.patch("shutil.which", return_value="/usr/bin/pkexec"), mock.patch("subprocess.run", return_value=done) as run:
             self.assertEqual(power.change(mode="cool", guard=False, cpu_limit=88), (True, "Saved."))
-        self.assertEqual(run.call_args[0][0], ["pkexec", "/usr/bin/python3", "/usr/local/lib/hyprdots/powerd.py", "set",
+        self.assertEqual(run.call_args[0][0], ["pkexec", "/usr/bin/python3", "-I", "/usr/local/lib/hyprdots/powerd.py", "set",
                                                "mode=cool", "guard=off", "cpu_limit=88"])
 
     def test_a_cancelled_password_says_so(self):
