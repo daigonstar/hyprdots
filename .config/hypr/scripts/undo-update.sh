@@ -4,7 +4,7 @@
 set -uo pipefail
 
 if ! command -v snapper >/dev/null; then
-    echo "Snapshots are not turned on. They need a btrfs system: sudo ~/hyprdots/install/snapshots.sh" >&2
+    echo "Snapshots are not turned on. They need a btrfs system: sudo bash \"$(readlink -f ~/.config/hypr)/../../install/snapshots.sh\"" >&2
     exit 1
 fi
 # The package list has to go back with the files, or pacman would no longer know what is installed
