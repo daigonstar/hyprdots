@@ -11,6 +11,7 @@ mod app;
 mod askpass;
 mod check;
 mod progress;
+mod review;
 mod schedule;
 mod theme;
 

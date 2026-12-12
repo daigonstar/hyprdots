@@ -5,7 +5,7 @@
 
 use crate::check::{self, Check, Source};
 use crate::progress::{self, Plan, Tracker};
-use crate::{askpass, schedule, theme};
+use crate::{askpass, review, schedule, theme};
 use gtk::{gdk, gio, glib, pango, prelude::*};
 use std::cell::{Cell, RefCell};
 use std::fs::{self, File};
@@ -29,6 +29,8 @@ window.updates { background: var(--tray_solid); color: var(--tray_text); }
 .updates .card { background: var(--tray_card); border-radius: 14px; padding: 6px 12px 10px 12px; }
 .updates .group { color: var(--tray_muted); font-size: 0.78em; font-weight: 700; letter-spacing: 1px; margin: 12px 0 4px 0; }
 .updates .update { padding: 3px 0; }
+.updates button.review { padding: 0 6px; margin: 0 -6px; border-radius: 8px; font-weight: normal; }
+.updates button.review:hover { background: color-mix(in srgb, var(--tray_accent) 14%, transparent); }
 .updates .version { color: var(--tray_muted); font-family: monospace; font-size: 0.9em; }
 .updates .tag { background: color-mix(in srgb, var(--tray_attention) 35%, transparent); border-radius: 6px;
                 padding: 0 6px; font-size: 0.75em; font-weight: 600; }
@@ -455,7 +457,7 @@ impl Ui {
         });
     }
 
-    fn show_check(&self, check: Check) {
+    fn show_check(self: &Rc<Self>, check: Check) {
         while let Some(child) = self.list.first_child() {
             self.list.remove(&child);
         }
@@ -476,7 +478,10 @@ impl Ui {
             if updates.is_empty() {
                 continue;
             }
-            let heading = format!("{} · {}", source.title().to_uppercase(), updates.len());
+            let mut heading = format!("{} · {}", source.title().to_uppercase(), updates.len());
+            if source == Source::Aur {
+                heading += " · click one to see what it will build";
+            }
             self.list.append(&gtk::Label::builder().label(heading).xalign(0.0).css_classes(["group"]).build());
             for u in updates {
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -487,7 +492,8 @@ impl Ui {
                         .xalign(0.0)
                         .hexpand(true)
                         .ellipsize(pango::EllipsizeMode::End)
-                        .selectable(true)
+                        // a selectable name would take the click from an AUR row
+                        .selectable(source != Source::Aur)
                         .build(),
                 );
                 if u.needs_restart() {
@@ -505,7 +511,19 @@ impl Ui {
                         .css_classes(["version"])
                         .build(),
                 );
-                self.list.append(&row);
+                if source == Source::Aur {
+                    // what it will build, in the terminal, before Update now builds it without asking
+                    let button = gtk::Button::builder()
+                        .child(&row)
+                        .css_classes(["flat", "review"])
+                        .tooltip_text("See what changed in its build files")
+                        .build();
+                    let (ui, name, old, new) = (self.clone(), u.name.clone(), u.old.clone(), u.new.clone());
+                    button.connect_clicked(move |_| ui.show_build_files(&name, &old, &new));
+                    self.list.append(&button);
+                } else {
+                    self.list.append(&row);
+                }
             }
         }
         for e in &check.errors {
@@ -754,6 +772,37 @@ impl Ui {
             }
         }
         self.refresh();
+    }
+
+    /// An AUR update's build files, and what changed in them, in the terminal. Not while an update is using it.
+    fn show_build_files(self: &Rc<Self>, name: &str, old: &str, new: &str) {
+        if self.running() {
+            return;
+        }
+        self.terminal.reset(true, true);
+        self.terminal.feed(&review::for_terminal(&format!("Fetching the build files for {name}…\n")));
+        self.expander.set_expanded(true);
+        let (ui, name, old, new) = (self.clone(), name.to_string(), old.to_string(), new.to_string());
+        glib::spawn_future_local(async move {
+            let text = gio::spawn_blocking(move || review::build_files(&name, &old, &new))
+                .await
+                .unwrap_or_else(|_| "Could not read its build files.\n".into());
+            // an update started meanwhile has the terminal now
+            if ui.running() {
+                return;
+            }
+            ui.terminal.reset(true, true);
+            ui.terminal.feed(&review::for_terminal(&text));
+            // from the top: the terminal follows the end, so scroll back up once it has laid the text out
+            let ui = ui.clone();
+            glib::timeout_add_local_once(Duration::from_millis(60), move || {
+                if let Some(adj) = ui.terminal.vadjustment()
+                    && !ui.running()
+                {
+                    adj.set_value(adj.lower());
+                }
+            });
+        });
     }
 
     /// sudo wants the password: the card opens, and the window comes forward

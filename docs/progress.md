@@ -21,7 +21,7 @@ How a new Rust program fits in, following Notes (`.config/hypr/notes/rs`):
 | Feature | Replaces | Bind (id) | Status |
 |---|---|---|---|
 | Emoji picker | rofimoji + wtype (`scripts/emoji.sh`) | `SUPER + period` (`emoji`) | **Built** (`.config/hypr/emoji`). 15 tests, CI job `emoji-rust`. Checked on the desktop: opens, themed, search, arrow keys, Escape, toggle. Checked: a pick reaches the clipboard and pastes into the Claude app. Not yet checked by hand: typing into a terminal, Shift+Enter copy, touch mode |
-| Updates window | `ghostty -e paru -Syu && flatpak update` (bar's update icon) | waybar `custom/updates` click | **Built** (`.config/hypr/updates`). 16 tests, CI job `updates-rust`. Checked on the desktop with stubbed sudo/paru/flatpak: list, password prompt opens the terminal, progress through pacman, AUR build and Flatpak, restart button after a kernel. Not yet checked by hand: a real update, Schedule pop-over, a timer firing, touch mode |
+| Updates window | `ghostty -e paru -Syu && flatpak update` (bar's update icon) | waybar `custom/updates` click | **Built** (`.config/hypr/updates`). 19 tests, CI job `updates-rust`. Checked on the desktop with stubbed sudo/paru/flatpak: list, password prompt opens the terminal, progress through pacman, AUR build and Flatpak, restart button after a kernel. Not yet checked by hand: a real update, Schedule pop-over, a timer firing, touch mode |
 | Clipboard history window | `clipvault list \| rofi -dmenu` | `SUPER + CTRL + C` (`clipboard`) | Not started. clipvault stays the store, and this is a window over it |
 
 ## Log
