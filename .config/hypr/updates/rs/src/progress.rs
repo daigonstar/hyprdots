@@ -73,10 +73,10 @@ impl Plan {
     }
 }
 
-/// The update, as a bash script for the terminal. Official packages go first with pacman's own safe answers
-/// (--noconfirm takes the default of each question, and a conflict's default is No). AUR packages are left to paru's
-/// questions, so their build files can be read before they are built, and are skipped if the official part failed:
-/// building against a half-updated system goes wrong. Flatpak apps update either way.
+/// The update, as a bash script for the terminal. Nothing in it asks a question: pacman and paru take the default
+/// answer to each (--noconfirm; a conflict's default is No, so it stops rather than guesses), paru skips reviewing the
+/// build files, and flatpak says yes. The password comes from the window (askpass.rs). AUR packages are skipped if the
+/// official part failed: building against a half-updated system goes wrong. Flatpak apps update either way.
 pub fn script(plan: &Plan) -> String {
     let mut s = String::from(
         "mark() { printf '\\033]7777;%s\\007' \"$1\"; }\n\
@@ -97,7 +97,7 @@ pub fn script(plan: &Plan) -> String {
         s += &part(
             Stage::Aur,
             "AUR packages",
-            "if [ $failed -eq 0 ]; then paru -Sua --sudoloop; else echo 'Skipped: the official packages did not finish'; false; fi",
+            "if [ $failed -eq 0 ]; then paru -Sua --noconfirm --skipreview --sudoloop; else echo 'Skipped: the official packages did not finish'; false; fi",
         );
     }
     if plan.flatpak > 0 {
@@ -139,6 +139,8 @@ pub struct Tracker {
     /// What has come since the last line ended
     tail: Vec<u8>,
     waiting: bool,
+    /// sudo said a password was wrong, since this was last asked
+    wrong_password: bool,
     aur_built: usize,
     aur_installed: usize,
     /// The AUR packages being updated, to tell them from build dependencies paru installs on the way
@@ -159,6 +161,7 @@ impl Tracker {
             status: "Starting".into(),
             tail: Vec::new(),
             waiting: false,
+            wrong_password: false,
             aur_built: 0,
             aur_installed: 0,
             aur_names: Vec::new(),
@@ -213,6 +216,11 @@ impl Tracker {
         self.waiting
     }
 
+    /// Whether sudo turned a password down since the last time this was asked
+    pub fn take_wrong_password(&mut self) -> bool {
+        std::mem::take(&mut self.wrong_password)
+    }
+
     pub fn failed(&self) -> Option<(Stage, i32)> {
         self.finished.iter().copied().find(|(_, code)| *code != 0)
     }
@@ -225,6 +233,9 @@ impl Tracker {
         let text = line.trim_end();
         if text.trim().is_empty() {
             return;
+        }
+        if text.contains("Sorry, try again") {
+            self.wrong_password = true;
         }
         match self.stage {
             Some(Stage::Repo) => self.repo_line(text),
@@ -417,6 +428,11 @@ mod tests {
         assert!(t.waiting());
         t.feed(b"y\n(1/4) upgrading a\n");
         assert!(!t.waiting());
+        // sudo's own word on a wrong password, read once
+        assert!(!t.take_wrong_password());
+        t.feed(b"Sorry, try again.\n");
+        assert!(t.take_wrong_password());
+        assert!(!t.take_wrong_password());
         // A progress line that is redrawn in place is not a question
         t.feed(b" a-1.0-1-x86_64   [####    ]  50%");
         assert!(!t.waiting());
@@ -461,7 +477,7 @@ mod tests {
     fn the_script_runs_and_marks_each_part() {
         let script = script(&Plan { repo: 0, aur: 2, flatpak: 1 });
         assert!(!script.contains("pacman -Syu"));
-        assert!(script.contains("paru -Sua --sudoloop"));
+        assert!(script.contains("paru -Sua --noconfirm --skipreview --sudoloop"));
         assert!(script.contains("flatpak update -y"));
         // with the programs stubbed out, the markers come out in order and the tracker follows them
         let stubbed = format!(
