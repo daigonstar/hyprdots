@@ -230,6 +230,8 @@ main() {
 
   install_new_packages
   [[ "${SKIP_PACKAGES:-0}" == "1" ]] || bash "$repo_root/install/surface.sh" || true
+  # The config is Lua: an older Hyprland would start with none of it. Says so; the update itself carries on.
+  [[ -f "$repo_root/install/check-hyprland.sh" ]] && { bash "$repo_root/install/check-hyprland.sh" || true; }
   # Notes in Rust, rebuilt only when its source changed, before the services restart; notes.py stands in if it fails
   [[ -f "$repo_root/.config/hypr/notes/build.sh" ]] && { bash "$repo_root/.config/hypr/notes/build.sh" || true; }
   # The emoji picker in Rust, the same way; rofimoji stands in if it fails

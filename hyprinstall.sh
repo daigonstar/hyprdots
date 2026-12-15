@@ -547,6 +547,8 @@ if [[ ${#SCRIPT_FILES[@]} -gt 0 ]]; then
   run_cmd "chmod +x $(printf '"%s" ' "${SCRIPT_FILES[@]}")"
 fi
 
+# The config is Lua since Hyprland 0.55: say so now if the Hyprland just installed is older (a stale mirror, say)
+bash "$BASE_DIR/install/check-hyprland.sh" || log "WARN" "Hyprland is older than 0.55, so it cannot read this config: run sudo pacman -Syu hyprland"
 # Notes (Super+I) in Rust: lighter and quicker to open. Until it is built, or if the build fails, Notes runs notes.py
 echo "📝 Building Notes..."
 run_cmd "\"$DOTFILES_DIR/hypr/notes/build.sh\"" || log "WARN" "Could not build Notes in Rust; it uses notes.py. Run ~/.config/hypr/notes/build.sh to try again"
