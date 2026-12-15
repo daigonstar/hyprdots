@@ -41,3 +41,7 @@ How a new Rust program fits in, following Notes (`.config/hypr/notes/rs`):
   ~/.local/state/hyprdots/clipboard, Delete removes. `clipboard/clipboard.sh` falls back to the rofi list; installer and
   `update.sh` run `clipboard/build.sh`. clipvault is now started by `scripts/clipboard-watch.sh`, which also keeps
   pictures and skips password managers.
+- 2026-12-15: emoji picker extras: Kaomoji and Text symbols tabs (`emoji/rs/data/extras.tsv`, kept by hand; kaomoji show
+  three to a row), Ctrl+Enter or Ctrl+click collects several to put in at once, Ctrl+K makes the typed word an emoji's
+  own shortcut, Ctrl+Shift+T gives one emoji its own skin tone, and the footer shows each emoji's :short_code:. The
+  data was already at Emoji 17.

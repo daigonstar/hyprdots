@@ -1,7 +1,9 @@
-//! What the picker remembers between runs: recent picks, favourites and the skin tone, in
-//! ~/.local/state/hyprdots/emoji.json. Emoji are kept without their tone, so changing the tone changes them all.
+//! What the picker remembers between runs: recent picks, favourites, the skin tone (and any emoji's own tone), and
+//! your own shortcuts, in ~/.local/state/hyprdots/emoji.json. Emoji are kept without their tone, so changing the tone
+//! changes them all.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -14,6 +16,10 @@ pub struct State {
     pub favourites: Vec<String>,
     /// 0 is the default yellow, 1 to 5 light to dark
     pub tone: usize,
+    /// Emoji with a tone of their own, which wins over `tone`
+    pub tones: BTreeMap<String, usize>,
+    /// Words you gave an emoji: typing one puts that emoji first ("ty" for 🙏)
+    pub shortcuts: BTreeMap<String, String>,
 }
 
 pub fn path() -> PathBuf {
@@ -30,6 +36,7 @@ impl State {
         if state.tone > 5 {
             state.tone = 0;
         }
+        state.tones.retain(|_, t| *t <= 5);
         state
     }
 
@@ -63,6 +70,49 @@ impl State {
     pub fn is_favourite(&self, emoji: &str) -> bool {
         self.favourites.iter().any(|e| e == emoji)
     }
+
+    /// The tone this emoji is shown in: its own, or the picker's.
+    pub fn tone_for(&self, emoji: &str) -> usize {
+        self.tones.get(emoji).copied().unwrap_or(self.tone)
+    }
+
+    /// The next tone for this emoji alone. Coming back round to the picker's tone forgets its own.
+    pub fn cycle_own_tone(&mut self, emoji: &str) -> usize {
+        let next = (self.tone_for(emoji) + 1) % 6;
+        if next == self.tone {
+            self.tones.remove(emoji);
+        } else {
+            self.tones.insert(emoji.to_string(), next);
+        }
+        next
+    }
+
+    /// Gives `emoji` the shortcut `word`, or takes it away when it already has it. True when it now has it.
+    pub fn toggle_shortcut(&mut self, word: &str, emoji: &str) -> bool {
+        let word = shortcut_key(word);
+        if self.shortcuts.get(&word).is_some_and(|e| e == emoji) {
+            self.shortcuts.remove(&word);
+            false
+        } else {
+            self.shortcuts.insert(word, emoji.to_string());
+            true
+        }
+    }
+
+    /// The emoji whose shortcut is exactly what was typed.
+    pub fn shortcut(&self, query: &str) -> Option<&str> {
+        self.shortcuts.get(&shortcut_key(query)).map(String::as_str)
+    }
+
+    /// The shortcuts this emoji has
+    pub fn shortcuts_of(&self, emoji: &str) -> Vec<&str> {
+        self.shortcuts.iter().filter(|(_, e)| *e == emoji).map(|(w, _)| w.as_str()).collect()
+    }
+}
+
+/// Shortcuts ignore case, colons and extra spaces: ":TY:" and "ty" are the same
+fn shortcut_key(word: &str) -> String {
+    word.to_lowercase().replace([':', '_'], " ").split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -99,11 +149,43 @@ mod tests {
     }
 
     #[test]
+    fn own_tones() {
+        let mut s = State { tone: 2, ..Default::default() };
+        assert_eq!(s.tone_for("👍"), 2);
+        assert_eq!(s.cycle_own_tone("👍"), 3);
+        assert_eq!(s.tone_for("👍"), 3);
+        assert_eq!(s.tone_for("✋"), 2);
+        for _ in 0..4 {
+            s.cycle_own_tone("👍");
+        }
+        // 4, 5, 0, 1, then back to the picker's 2, which forgets it
+        assert_eq!(s.cycle_own_tone("👍"), 2);
+        assert!(s.tones.is_empty());
+    }
+
+    #[test]
+    fn shortcuts() {
+        let mut s = State::default();
+        assert!(s.toggle_shortcut("TY", "🙏"));
+        assert_eq!(s.shortcut(":ty:"), Some("🙏"));
+        assert_eq!(s.shortcut("t"), None);
+        assert!(s.toggle_shortcut("thanks", "🙏"));
+        assert_eq!(s.shortcuts_of("🙏"), ["thanks", "ty"]);
+        // a shortcut moves to the emoji it was last given
+        assert!(s.toggle_shortcut("ty", "👍"));
+        assert_eq!(s.shortcut("ty"), Some("👍"));
+        assert!(!s.toggle_shortcut("ty", "👍"));
+        assert_eq!(s.shortcut("ty"), None);
+    }
+
+    #[test]
     fn saves_and_loads() {
         let path = scratch("roundtrip");
         let mut s = State { tone: 3, ..Default::default() };
         s.picked("👍");
         s.toggle_favourite("🔥");
+        s.toggle_shortcut("ty", "🙏");
+        s.cycle_own_tone("👍");
         s.save(&path).unwrap();
         assert_eq!(State::load(&path), s);
         assert!(!path.with_extension("json.new").exists());
@@ -116,9 +198,10 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, "{ not json").unwrap();
         assert_eq!(State::load(&path), State::default());
-        fs::write(&path, r#"{"tone": 9, "recent": ["x"], "unknown": true}"#).unwrap();
+        fs::write(&path, r#"{"tone": 9, "recent": ["x"], "unknown": true, "tones": {"👍": 7}}"#).unwrap();
         let s = State::load(&path);
         assert_eq!((s.tone, s.recent.as_slice()), (0, ["x".to_string()].as_slice()));
+        assert!(s.tones.is_empty());
         assert_eq!(State::load(&path.with_file_name("missing.json")), State::default());
         let _ = fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
     }

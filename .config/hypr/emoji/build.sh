@@ -20,7 +20,7 @@ if [[ "${1:-}" == --remove ]]; then
 fi
 
 source_hash() {
-    (cd "$src" && find Cargo.toml Cargo.lock src ../../common/rs/Cargo.toml ../../common/rs/src data/emoji.tsv -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
+    (cd "$src" && find Cargo.toml Cargo.lock src ../../common/rs/Cargo.toml ../../common/rs/src data/emoji.tsv data/extras.tsv -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
 }
 hash="$(source_hash)"
 if [[ "${1:-}" != --force && -x "$bin" && "$(cat "$stamp" 2>/dev/null)" == "$hash" ]] && "$bin" --version >/dev/null 2>&1; then
