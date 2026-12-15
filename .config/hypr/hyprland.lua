@@ -1,5 +1,5 @@
--- Hyprland 0.55+ loads this file in preference to hyprland.conf.
--- The legacy .conf files remain available as a rollback path.
+-- Hyprland 0.55 and later read this file (0.57 dropped hyprland.conf altogether). install/check-hyprland.sh warns
+-- when the installed Hyprland is older.
 
 local safe = require("safe_config")
 

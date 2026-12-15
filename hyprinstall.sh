@@ -547,6 +547,8 @@ if [[ ${#SCRIPT_FILES[@]} -gt 0 ]]; then
   run_cmd "chmod +x $(printf '"%s" ' "${SCRIPT_FILES[@]}")"
 fi
 
+# The config is Lua since Hyprland 0.55: say so now if the Hyprland just installed is older (a stale mirror, say)
+bash "$BASE_DIR/install/check-hyprland.sh" || log "WARN" "Hyprland is older than 0.55, so it cannot read this config: run sudo pacman -Syu hyprland"
 # Notes (Super+I) in Rust: lighter and quicker to open. Until it is built, or if the build fails, Notes runs notes.py
 echo "📝 Building Notes..."
 run_cmd "\"$DOTFILES_DIR/hypr/notes/build.sh\"" || log "WARN" "Could not build Notes in Rust; it uses notes.py. Run ~/.config/hypr/notes/build.sh to try again"
@@ -556,6 +558,9 @@ run_cmd "\"$DOTFILES_DIR/hypr/emoji/build.sh\"" || log "WARN" "Could not build t
 # The Updates window (the update icon on the bar) in Rust. Until it is built, or if the build fails, the icon opens a terminal
 echo "🔄 Building the Updates window..."
 run_cmd "\"$DOTFILES_DIR/hypr/updates/build.sh\"" || log "WARN" "Could not build the Updates window; the update icon opens a terminal. Run ~/.config/hypr/updates/build.sh to try again"
+# The clipboard history window (Super+Ctrl+C) in Rust. Until it is built, or if the build fails, it is a rofi list
+echo "📋 Building the clipboard history window..."
+run_cmd "\"$DOTFILES_DIR/hypr/clipboard/build.sh\"" || log "WARN" "Could not build the clipboard history window; Super+Ctrl+C opens a rofi list. Run ~/.config/hypr/clipboard/build.sh to try again"
 
 # Thunar's "Open Terminal Here" needs a stand-in for xfce4-mime-helper (installed into ~/.local/bin)
 # and to know which terminal to open; hypr-settings re-runs this when the terminal is changed

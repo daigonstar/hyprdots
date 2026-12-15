@@ -1,4 +1,5 @@
-//! The emoji the picker knows, built in from data/emoji.tsv (made by examples/generate.rs from Unicode's data).
+//! The emoji the picker knows, built in from data/emoji.tsv (made by examples/generate.rs from Unicode's data), and the
+//! kaomoji and text symbols in data/extras.tsv (kept by hand, in the same shape).
 
 pub struct Group {
     pub name: &'static str,
@@ -6,7 +7,7 @@ pub struct Group {
     pub icon: &'static str,
 }
 
-pub const GROUPS: [Group; 9] = [
+pub const GROUPS: [Group; 11] = [
     Group { name: "Smileys & emotion", icon: "😀" },
     Group { name: "People & body", icon: "👋" },
     Group { name: "Animals & nature", icon: "🐻" },
@@ -16,7 +17,11 @@ pub const GROUPS: [Group; 9] = [
     Group { name: "Objects", icon: "💡" },
     Group { name: "Symbols", icon: "🔣" },
     Group { name: "Flags", icon: "🏁" },
+    Group { name: "Kaomoji", icon: "ツ" },
+    Group { name: "Text symbols", icon: "→" },
 ];
+/// The group whose entries are too wide for an emoji cell
+pub const KAOMOJI: usize = 9;
 
 pub struct Emoji {
     pub emoji: &'static str,
@@ -38,9 +43,21 @@ impl Emoji {
 }
 
 const DATA: &str = include_str!("../data/emoji.tsv");
+const EXTRAS: &str = include_str!("../data/extras.tsv");
 
 pub fn all() -> Vec<Emoji> {
-    parse(DATA)
+    let mut all = parse(DATA);
+    all.extend(parse(EXTRAS));
+    all
+}
+
+impl Emoji {
+    /// As a :short_code:, the way chat apps write it
+    pub fn shortcode(&self) -> String {
+        let words: String =
+            self.name.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
+        format!(":{}:", words.split_whitespace().collect::<Vec<_>>().join("_"))
+    }
 }
 
 pub fn parse(text: &'static str) -> Vec<Emoji> {
@@ -76,8 +93,8 @@ mod tests {
         for (g, group) in GROUPS.iter().enumerate() {
             assert!(all.iter().any(|e| e.group == g), "group {} is empty", group.name);
         }
-        // every tab icon is an emoji of its own group
-        for (g, group) in GROUPS.iter().enumerate() {
+        // every tab icon is an emoji of its own group (a kaomoji is too wide for a tab, so it has a symbol of its own)
+        for (g, group) in GROUPS.iter().enumerate().filter(|(g, _)| *g != KAOMOJI) {
             assert!(all.iter().any(|e| e.emoji == group.icon && e.group == g), "{}", group.icon);
         }
     }
@@ -93,6 +110,24 @@ mod tests {
         assert_eq!(grin.with_tone(3), "😀");
         // tone versions are not entries of their own
         assert!(!all.iter().any(|e| e.emoji.contains('\u{1F3FD}')));
+    }
+
+    #[test]
+    fn kaomoji_and_symbols() {
+        let all = all();
+        let shrug = all.iter().find(|e| e.name == "shrug" && e.group == KAOMOJI).unwrap();
+        assert_eq!(shrug.emoji, "¯\\_(ツ)_/¯");
+        assert!(shrug.keywords.contains(&"kaomoji"));
+        assert!(all.iter().any(|e| e.emoji == "→" && e.group == 10));
+        assert!(all.iter().filter(|e| e.group >= KAOMOJI).all(|e| e.tones.is_none()));
+    }
+
+    #[test]
+    fn shortcodes() {
+        let all = all();
+        assert_eq!(all.iter().find(|e| e.emoji == "👍").unwrap().shortcode(), ":thumbs_up:");
+        assert_eq!(all[0].shortcode(), ":grinning_face:");
+        assert_eq!(all.iter().find(|e| e.name == "flag: Japan").unwrap().shortcode(), ":flag_japan:");
     }
 
     #[test]

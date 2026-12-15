@@ -10,7 +10,6 @@ mod app;
 mod check;
 mod progress;
 mod schedule;
-mod theme;
 
 use gtk::glib;
 

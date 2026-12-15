@@ -38,17 +38,25 @@ PRINT = Screenshot this screen. CTRL + SHIFT + S a region, CTRL + ALT + S a wind
 ![image](screens/wall.png)
 
 ### App launcher
-Super+Space. Type to find an app; it also works out sums (`12*7`, Enter copies the answer), runs commands in your terminal (`> htop`), searches the web (`? arch wiki bluetooth`) and offers lock, sleep, log out, reboot and shut down (the last four ask for a second Enter). Apps you open often come first. Nine styles, picked on the settings Launcher page: Categories (a rail of groups beside your apps), Spotlight (just a search pill until you type, or press Down for recent apps), Grid (a full screen library, Alt+letter jumps through the A to Z), Compact (a slim numbered list under the bar, Alt+1 to 9 opens one) Dock (a strip of icons, type to bring up search), and four for fun: Orbit (apps circle the search box and spin round), Carousel (cards flipping past in 3D), Terminal (a glowing green screen) and Bubbles (apps float, the ones you use most biggest and in the middle). Colours and font follow the Theme page.
+Super+Space. Type to find an app; it also works out sums (`12*7`, Enter copies the answer), runs commands in your terminal (`> htop`), searches the web (`? arch wiki bluetooth`), asks Hearthling (`! why is my fan loud`, answered in Hearthling's window, with its usual approvals) and offers lock, sleep, log out, reboot and shut down (the last four ask for a second Enter). Apps you open often come first. Nine styles, picked on the settings Launcher page: Categories (a rail of groups beside your apps), Spotlight (just a search pill until you type, or press Down for recent apps), Grid (a full screen library, Alt+letter jumps through the A to Z), Compact (a slim numbered list under the bar, Alt+1 to 9 opens one) Dock (a strip of icons, type to bring up search), and four for fun: Orbit (apps circle the search box and spin round), Carousel (cards flipping past in 3D), Terminal (a glowing green screen) and Bubbles (apps float, the ones you use most biggest and in the middle). Colours and font follow the Theme page.
 ![image](screens/launcher.png)
 
 ### Quick tray
 The bar's bell opens one panel, like a phone's: quick settings (Wi-Fi, Bluetooth, do not disturb, stay awake, game mode, recording, night light, system sounds), volume and microphone with a device picker, what is playing, shortcuts, a system monitor with two-minute graphs, drive space with a button to eject USB drives, the batteries of wireless mice and keyboards, and your notifications at the bottom, one line until you click them.
+
+The **Desktop mode** tile switches several things at once: **Gaming** (game mode and do not disturb), **Work** (your work apps), **Focus** (do not disturb and no bar) and back to **Everyday** (a right click). Give each its own apps and wallpaper under `[modes.gaming]`, `[modes.work]` and so on in `user_settings.toml`; `~/.config/hypr/modes/modes.py` explains them.
 
 Anything your PC lacks is left out, so battery, brightness, touchpad and airplane mode only show on a laptop. The same background process (`.config/hypr/tray/`) draws the volume popup, Alt+Tab and the overview, warns when a battery runs low, and puts the PC to sleep at 3%. swaync is still the notification daemon behind it. Notification buttons such as Reply work on the popups, not in the tray.
 
 ![image](screens/tray.png)
 
 USB drives mount when you plug them in, with a notification to open them, and drives inside the PC are left alone (`.config/hypr/udiskie.yml`). When a screen comes back, its workspaces return to it.
+
+### Clipboard history
+**Super + Ctrl + C** shows what you copied, newest first, pictures as thumbnails. Type to search, **Enter** pastes it into the window you were in, **Shift + Enter** only copies it, **Ctrl + P** pins it so it is never forgotten, and **Delete** removes it. Anything copied while a password manager is open is never kept, and the rest is forgotten after 14 days.
+
+### Emoji picker
+**Super + .** opens it. Type to search ("happy" finds 😀), or browse the tabs, which include kaomoji ¯\\\_(ツ)\_/¯ and text symbols (→ ✓ ° ™). **Enter** puts it in the window you were in, **Ctrl + Enter** collects several to put in together, **Ctrl + D** keeps a favourite, and **Ctrl + K** turns the word you typed into that emoji's own shortcut. Skin tones are at the bottom, and **Ctrl + Shift + T** gives one emoji a tone of its own.
 
 ### Notes
 **Super + I** drops a scratchpad down from the top of the screen you are on, like a drop-down terminal. Each tab is a note, saved as you type, so open tabs are still there after a restart. **Closing a tab deletes its note** (to the bin): notes last as long as their tab. **Ctrl + Shift + S** saves a copy to keep, as Markdown or plain text, anywhere.

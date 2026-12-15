@@ -1,6 +1,6 @@
 # hyprdots audit
 
-Updated: 2026-11-04. This replaces the audit of 2026-10-19; what that one found and got fixed is summarised at the end, and the full text is in git history.
+Updated: 2026-11-04, with a pass on 2026-12-15 marking what has since been built (**[done]**). This replaces the audit of 2026-10-19; what that one found and got fixed is summarised at the end, and the full text is in git history.
 
 **The goal:** a modern, sleek, reliable desktop with features that make it stand out, on a **desktop, a laptop and a tablet PC**. This lists everything found that stands between today and that goal, in the order it matters.
 
@@ -10,6 +10,7 @@ Updated: 2026-11-04. This replaces the audit of 2026-10-19; what that one found 
 - **[old]** carried over from the first audit and still looks open, but not re-proven. Reviewer findings; none of the exploit scenarios were ever run.
 - **[gap]** something that does not exist yet.
 - **[idea]** not a fault: a feature that would help it stand out.
+- **[done]** built since this audit was written; kept so the list still reads in order.
 
 Everything was tested on one PC: a desktop with two screens and an AMD card. Nothing has run on a real laptop or tablet.
 
@@ -68,7 +69,7 @@ These sit underneath the laptop and tablet work, so they come first.
 - **No power profiles.** [checked] `power-profiles-daemon` or `tuned` is not installed, so the tile never appears. It should also switch by itself on battery.
 - **Idle does not know about battery.** [checked] The Power & lock page has one set of timeouts. Laptops want shorter ones on battery.
 - **No hibernate.** [gap] Sleep only, including the 3% battery action. Suspend-then-hibernate protects work on a dying battery, but it needs swap set up by the installer.
-- **No touchpad gestures.** [checked] `hl.gesture` exists but nothing is configured. Three-finger swipe between workspaces and four-finger for the overview are the minimum, with a Settings page.
+- **No touchpad gestures.** [done] `input.lua` now has three fingers across for workspaces and four up for the overview. Still open: a Settings page for them, and a test on a real touchpad. Originally: `hl.gesture` existed but nothing was configured. Three-finger swipe between workspaces and four-finger for the overview are the minimum, with a Settings page.
 - **No network status on the bar.** [checked] I removed it from the default, since the tray has it. A desktop on a cable does not need it, but a laptop on Wi-Fi does. Same for Bluetooth headphones. The profile above should decide.
 - **Brightness popup only follows the keys.** [checked] Automatic brightness or firmware keys do not show it. There is no keyboard backlight control or popup, and no automatic screen brightness.
 - **Battery details.** [gap] Time remaining, health, and a charge limit to protect the battery.
@@ -78,7 +79,7 @@ These sit underneath the laptop and tablet work, so they come first.
 
 ## 4. Tablet
 
-Nothing here exists yet, and most of it is [gap]. It decides whether this can be a tablet desktop at all.
+[done, partly] Since this was written, a Surface Pro 3 got tablet mode (`tray/tablet_mode.py`): with no keyboard attached, squeekboard comes up for text fields, the screen follows the rotation sensor with a Rotation lock tile, and `tray/touch_gestures.py` adds edge swipes, two-finger workspace swipes and drag-to-close. The items below were written before that; read them as "not yet proven beyond that one device" where they overlap.
 
 - **No on-screen keyboard.** With no keyboard attached you cannot type. It needs one that appears for text fields (`wvkbd` or `squeekboard`) and works on hyprlock and the login screen, or you cannot unlock.
 - **No auto-rotate.** `iio-sensor-proxy` with `iio-hyprland` or a small script, plus a rotation lock tile in the tray. Rotation must also rotate touch and pen input.
@@ -117,23 +118,23 @@ Things people now expect, and the finish that makes it feel designed.
 - **Notification buttons in the tray.** [checked] Reply and similar only work on popups, and clicking a notification does not open its app. It was kept this way by choice. The options are replacing swaync with a daemon of our own, or adding an "Open app" button by focusing the app's window.
 - **Notifications from before the tray started** [checked] only show as a count, and the list is lost if the tray restarts.
 - **Grouped notifications and per-app settings.** [gap] Several messages from one app should fold together, and each app should be able to stay quiet.
-- **Per-app volume.** [gap] The tray has output and input only, and no per-app sliders.
+- **Per-app volume.** [done, partly] The Sound app's Apps page has a slider per app. The tray itself still has output and input only.
 - **Tray settings.** [gap] You cannot choose which tiles and shortcuts appear, or their order. Nothing to adjust sounds, or volume ticks separately.
-- **Update centre.** [gap] Updates open a terminal running `paru`. A page showing what changes, with one button, would suit a non-terminal user.
+- **Update centre.** [done] The bar's update icon opens the Updates window (`updates/rs`, Rust): what will change, one button, progress and a schedule.
 - **Backup.** [gap] Nothing for your own files, and no export of your settings to carry to a new device.
 - **Drive popups need a real USB test.** [checked] See the hand checks.
 
 ### Consistency and finish
 
 - **Look and feel across parts.** [gap] The tray, launcher, power menu, settings and rofi pickers each draw their own controls. Corner radius, spacing and sizes should come from one shared set, as colours already do. Two toolkits (GTK 3 and GTK 4) and rofi are in use, which keeps them slightly apart.
-- **Rofi is the odd one out.** [checked] Wallpaper, clipboard and emoji pickers still use it. It does not support the same animation or touch, and it would be better replaced by the launcher's own style.
+- **Rofi is the odd one out.** [done, mostly] The emoji picker, clipboard history and wallpaper picker are now windows of our own, with rofi only as their fallback. The rofi launcher and wallpaper scripts remain as those fallbacks. Originally: wallpaper, clipboard and emoji pickers still used it. It does not support the same animation or touch, and it would be better replaced by the launcher's own style.
 - **Qt apps.** [checked] Only Ark has been checked. Links stay blue, buttons are low contrast on a black palette, and running apps only recolour when reopened. Whether other apps, such as OpenRGB, follow is untested.
 - **Colour contrast is not guaranteed.** [gap] A role can land on a colour that is hard to read. The Theme page, or the wallust step, should enforce a minimum, instead of leaving it to the wallpaper. The amber update pill is one place it could show.
 - **Video wallpapers.** [gap] From reading the script, game mode does not restore one. How the lock screen and overview look with one has not been tried.
 - **Login to desktop handover.** [gap] Plymouth, the login screen, the lock screen and the desktop should look like one continuous thing. Not checked end to end at each scale.
 - **Stale leftovers.** [checked] Comments naming `JaKooLit` and odd names remain in older scripts.
 - **README screenshots.** [checked] They need a fresh set once the look settles, and the tray, overview and window rules have none.
-- **Very large files.** [checked] `tray/quick_tray.py` is 1,204 lines and `assistant/hypr_agent.py` is 5,116. They need splitting before more goes in.
+- **Very large files.** [checked] `tray/quick_tray.py` is 1,360 lines and `assistant/hypr_agent.py` 5,496 (15 December; they were 1,204 and 5,116 when this was written, so still growing). They need splitting before more goes in, the agent's command guard first.
 - **Deprecated calls.** [checked] `popup_calendar.py` still uses `GLib.unix_signal_add`.
 - **Known calendar quirk.** [checked] It closes itself whenever it loses focus, including when started from a script.
 
@@ -187,7 +188,7 @@ The strongest thing this has that others do not. Today it is a separate chat win
 
 - **A launcher that searches everything:** files, settings pages, windows, calendar, clipboard, and web.
 - **Smart screenshots:** copy text from a screenshot (`tesseract` is already on this PC, though not in the install list), annotate, and pin to the screen.
-- **Clipboard with pictures** in a panel of its own, rather than a rofi list.
+- **Clipboard with pictures** in a panel of its own, rather than a rofi list. [done] Super+Ctrl+C: thumbnails, search and pins (`clipboard/rs`).
 - **Live activity on the bar:** a small area for media, recording, timers and downloads, like a phone's.
 - **Now playing with artwork,** in the tray and on the lock screen.
 - **Calendar in the tray:** today's events beside the clock or notifications, and a reminder before each.
@@ -225,6 +226,9 @@ Passed by hand on 4 November: User page picture and name, Alt+Tab, Super+Tab, sc
 ## Fixed since the first audit
 
 All are in git history.
+
+- **15 December:** clipboard history as its own window, with pictures and pins, and password managers kept out of it; the emoji picker gained kaomoji, text symbols, several at once, your own shortcuts and per-emoji tones; one shared Rust crate for theme, paths and pasting; the scrolling layout in Settings; a warning when Hyprland is too old for the Lua config; the same CI checks for every Rust crate, and Dependabot.
+- **10 to 15 December (outside review, PRs #29 and #30):** committed private settings backups removed and kept out; command-guard gaps (globs in chains, git config hooks) closed; root helpers run from a root-owned copy; third-party licences credited; the File types page no longer crashes.
 
 - **Installer and updater:** local config is no longer stranded or deleted, the update runs safely while replacing itself, missing packages are installed, and configs are backed up rather than removed. Dry runs are safe and run in CI, along with shellcheck and all test suites. Plymouth and the login screen were reworked, and the login screen now runs on Wayland.
 - **Desktop config:** hard-coded `DP-1` paths, old dispatchers, dead files, font names and rainbow border overrides are all gone.

@@ -26,7 +26,7 @@ local binds = {
     { id = "editor", label = "Open Zed editor", keys = "SUPER + Z", action = hl.dsp.exec_cmd("zeditor") },
     { id = "launcher", label = "App launcher", keys = "SUPER + SPACE", action = hl.dsp.exec_cmd(menu) },
     { id = "wallpaper", label = "Wallpaper picker", keys = "SUPER + W", action = hl.dsp.exec_cmd(wallpaper_menu) },
-    { id = "clipboard", label = "Clipboard history", keys = "SUPER + CTRL + C", action = hl.dsp.exec_cmd("clipvault list | rofi -dmenu -display-columns 2 | clipvault get | wl-copy") },
+    { id = "clipboard", label = "Clipboard history", keys = "SUPER + CTRL + C", action = hl.dsp.exec_cmd("~/.config/hypr/clipboard/clipboard.sh") },
     { id = "cheatsheet", label = "Keybind cheatsheet", keys = "SUPER + K", action = hl.dsp.exec_cmd("~/.config/hypr/cheatsheet/cheatsheet.sh") },
     { id = "notes", label = "Notes (drops down from the top)", keys = "SUPER + I", action = hl.dsp.exec_cmd("~/.config/hypr/notes/notes.sh") },
     { id = "spotify", label = "Spotify card (slides up bottom-left)", keys = "SUPER + M", action = hl.dsp.exec_cmd("~/.config/hypr/spotify/spotify.sh") },

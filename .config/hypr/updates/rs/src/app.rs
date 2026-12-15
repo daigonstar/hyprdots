@@ -5,10 +5,11 @@
 
 use crate::check::{self, Check, Source};
 use crate::progress::{self, Plan, Tracker};
-use crate::{schedule, theme};
+use crate::schedule;
 use gtk::{gdk, gio, glib, pango, prelude::*};
+use hyprdots_common::{paths, theme};
 use std::cell::{Cell, RefCell};
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
@@ -50,39 +51,12 @@ const TOUCH_CSS: &str = "
 ";
 
 pub fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"))
-}
-
-fn touch_mode() -> bool {
-    home().join(".local/state/hyprdots/touch-mode").exists()
-}
-
-fn gtk4_css_path() -> PathBuf {
-    let config = std::env::var_os("XDG_CONFIG_HOME").filter(|c| !c.is_empty()).map(PathBuf::from);
-    config.unwrap_or_else(|| home().join(".config")).join("gtk-4.0/gtk.css")
+    paths::home()
 }
 
 /// The theme's colours, for the window and the terminal
 fn load_css(display: &gdk::Display) -> Vec<(String, String)> {
-    let theme_text = fs::read_to_string(home().join(".config/hypr/tray/theme.css")).ok();
-    let colours = theme::colours(theme_text.as_deref());
-    let solid =
-        gdk::RGBA::parse(theme::get(&colours, "tray_bg")).map(|c| c.with_alpha(1.0)).unwrap_or(gdk::RGBA::BLACK);
-    let mut names = colours.clone();
-    names.push(("tray_solid".into(), solid.to_string()));
-    let live = theme::live_block(fs::read_to_string(gtk4_css_path()).ok().as_deref());
-    let parts = [
-        live,
-        theme::variables_css(&names, theme_text.as_deref()),
-        CSS.to_string(),
-        if touch_mode() { TOUCH_CSS.to_string() } else { String::new() },
-    ];
-    for (priority, css) in (800u32..).zip(parts) {
-        let provider = gtk::CssProvider::new();
-        provider.load_from_string(&css);
-        gtk::style_context_add_provider_for_display(display, &provider, priority);
-    }
-    names
+    theme::install(display, CSS, TOUCH_CSS)
 }
 
 /// An update that is running

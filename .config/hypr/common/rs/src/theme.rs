@@ -1,7 +1,10 @@
 //! Colours from the Theme page, read from the quick tray's theme file, and the theme override's look from gtk.css (as
-//! hyprsettings/livetheme.py gives it to our own windows). The same as emoji/rs and notes/rs src/theme.rs: change all three.
+//! hyprsettings/livetheme.py gives it to our own windows). Shared by every hyprdots Rust window.
 
+use crate::paths;
+use gtk::gdk;
 use regex::Regex;
+use std::fs;
 use std::sync::LazyLock;
 
 pub const DEFAULT_COLOURS: [(&str, &str); 7] = [
@@ -47,6 +50,33 @@ pub fn variables_css(colours: &[(String, String)], theme_css: Option<&str>) -> S
     css
 }
 
+/// The Theme page's colours (plus `tray_solid`, the panel colour with no transparency) as CSS variables, then the
+/// theme override's look, then `css`, then `touch_css` in touch mode, all added to the display. Returns the colours.
+pub fn install(display: &gdk::Display, css: &str, touch_css: &str) -> Vec<(String, String)> {
+    let theme_text = fs::read_to_string(paths::theme_css()).ok();
+    let names = with_solid(colours(theme_text.as_deref()));
+    let live = live_block(fs::read_to_string(paths::gtk4_css()).ok().as_deref());
+    let parts = [
+        live,
+        variables_css(&names, theme_text.as_deref()),
+        css.to_string(),
+        if paths::touch_mode() { touch_css.to_string() } else { String::new() },
+    ];
+    for (priority, part) in (800u32..).zip(parts) {
+        let provider = gtk::CssProvider::new();
+        provider.load_from_string(&part);
+        gtk::style_context_add_provider_for_display(display, &provider, priority);
+    }
+    names
+}
+
+/// The colours with `tray_solid` added: `tray_bg` with no transparency, so text reads well over anything.
+pub fn with_solid(mut colours: Vec<(String, String)>) -> Vec<(String, String)> {
+    let solid = gdk::RGBA::parse(get(&colours, "tray_bg")).map(|c| c.with_alpha(1.0)).unwrap_or(gdk::RGBA::BLACK);
+    colours.push(("tray_solid".into(), solid.to_string()));
+    colours
+}
+
 // ---- livetheme.py: the theme override's look, for windows marked LIVE_CLASS -----------------------------------------
 pub const LIVE_CLASS: &str = "hyprdots-live";
 const SKIP: &str = "window:not(.hyprdots-live)";
@@ -72,6 +102,12 @@ mod tests {
         assert_eq!(get(&c, "tray_text"), "#F9F8F9");
         assert_eq!(get(&c, "extra"), "rgba(1,2,3,0.5)");
         assert_eq!(colours(None).len(), 7);
+    }
+
+    #[test]
+    fn solid_has_no_transparency() {
+        let c = with_solid(colours(None));
+        assert_eq!(get(&c, "tray_solid"), "rgb(27,26,27)");
     }
 
     #[test]

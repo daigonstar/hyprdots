@@ -228,8 +228,10 @@ SETTINGS: list[Setting] = [
     Setting(HYPRLAND, "hyprland", "rounding", "Corner rounding", "int", 18, "How round window corners are. 0 is square.", lo=0, hi=40, unit="px",
             effect="when Hyprland reloads", lua=("decoration", "rounding"), group="Windows"),
     Setting(HYPRLAND, "hyprland", "layout", "Tiling layout", "choice", "dwindle",
-            "dwindle splits each window in two; master keeps one big window with a stack beside it.",
-            choices=_c(("dwindle", "dwindle - binary splits"), ("master", "master - one main window")),
+            "dwindle splits each window in two; master keeps one big window with a stack beside it; scrolling puts windows "
+            "side by side on a strip that scrolls, so a new window adds a column instead of shrinking the others.",
+            choices=_c(("dwindle", "dwindle - binary splits"), ("master", "master - one main window"),
+                       ("scrolling", "scrolling - a strip of columns")),
             effect="when Hyprland reloads", lua=("general", "layout"), group="Windows"),
     Setting(HYPRLAND, "hyprland", "resize_on_border", "Resize by dragging window edges", "bool", False, 'Grab the edge or border of a tiled or floating window with the mouse to resize it.',
             effect="when Hyprland reloads", lua=('general', 'resize_on_border'), group="Windows"),

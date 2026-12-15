@@ -11,9 +11,47 @@ mod markdown;
 mod notebook;
 
 const PIECES: &[&str] = &[
-    "*", "**", "_", "__", "~~", "`", "#", "# ", "## ", "#### ", "- ", "* ", "+ ", "[ ] ", "[x] ", "[X]", "1. ", "12) ",
-    "\n", "\n\n", "a", "b c", "word", "é", "🙂", "```", "\n```\n", "> ", "---", "***", " ", "  ", "\t", "https://x.y/z",
-    "[l](u)", "<http://a.b>", "snake_case", "2*3", "x_", ")", "(",
+    "*",
+    "**",
+    "_",
+    "__",
+    "~~",
+    "`",
+    "#",
+    "# ",
+    "## ",
+    "#### ",
+    "- ",
+    "* ",
+    "+ ",
+    "[ ] ",
+    "[x] ",
+    "[X]",
+    "1. ",
+    "12) ",
+    "\n",
+    "\n\n",
+    "a",
+    "b c",
+    "word",
+    "é",
+    "🙂",
+    "```",
+    "\n```\n",
+    "> ",
+    "---",
+    "***",
+    " ",
+    "  ",
+    "\t",
+    "https://x.y/z",
+    "[l](u)",
+    "<http://a.b>",
+    "snake_case",
+    "2*3",
+    "x_",
+    ")",
+    "(",
 ];
 
 fn corpus() -> Vec<String> {
@@ -22,8 +60,18 @@ fn corpus() -> Vec<String> {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         ((seed >> 33) as usize) % n
     };
-    let mut out: Vec<String> = (0..400).map(|_| (0..1 + next(14)).map(|_| PIECES[next(PIECES.len())]).collect()).collect();
-    out.push(include_str!("../src/app.rs").split("const WELCOME: &str = \"").nth(1).unwrap().split("\";").next().unwrap().into());
+    let mut out: Vec<String> =
+        (0..400).map(|_| (0..1 + next(14)).map(|_| PIECES[next(PIECES.len())]).collect()).collect();
+    out.push(
+        include_str!("../src/app.rs")
+            .split("const WELCOME: &str = \"")
+            .nth(1)
+            .unwrap()
+            .split("\";")
+            .next()
+            .unwrap()
+            .into(),
+    );
     out
 }
 
@@ -44,7 +92,8 @@ print(json.dumps(out))
 #[test]
 fn rust_and_python_agree() {
     let here = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
-    let Ok(mut child) = Command::new("python3").args(["-I", "-c", PYTHON, here]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()
+    let Ok(mut child) =
+        Command::new("python3").args(["-I", "-c", PYTHON, here]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()
     else {
         eprintln!("python3 not found: skipped");
         return;

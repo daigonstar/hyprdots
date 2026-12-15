@@ -1,0 +1,23 @@
+# Opens a pull request when a Rust crate or a GitHub Action used here has a new version, once a week. CI then shows
+# whether the bump builds. Patch and minor bumps of one crate come together, so it stays a handful of PRs.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directories:
+      - /.config/hypr/common/rs
+      - /.config/hypr/notes/rs
+      - /.config/hypr/emoji/rs
+      - /.config/hypr/updates/rs
+      - /.config/hypr/clipboard/rs
+    schedule:
+      interval: weekly
+    groups:
+      gtk:
+        patterns: ["gtk4*", "gdk4*", "gsk4*", "glib*", "gio*", "pango*", "cairo*", "vte4*", "graphene*"]
+      everything-else:
+        patterns: ["*"]
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

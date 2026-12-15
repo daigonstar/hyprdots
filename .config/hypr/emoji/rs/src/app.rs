@@ -1,25 +1,30 @@
 //! The picker window: a card over the screen with a search box, a tab per group (plus Recent and Favourites), a grid
 //! of emoji and, under it, the one you are on and the skin tones. The keyboard drives everything while the search box
-//! keeps the focus, so typing always searches.
+//! keeps the focus, so typing always searches. Ctrl+Enter (or Ctrl+click) collects several to put in at once.
 
-use crate::data::{self, Emoji, GROUPS};
+use crate::data::{self, Emoji, GROUPS, KAOMOJI};
 use crate::state::{self, State};
-use crate::theme;
 use gtk::{gdk, gio, glib, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use hyprdots_common::{paths, theme};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 pub const COLUMNS: u32 = 10;
+/// Columns when kaomoji are showing: they are too wide for an emoji cell
+const WIDE_COLUMNS: u32 = 3;
 const RECENT: usize = 0;
 const FAVOURITES: usize = 1;
 const FIRST_GROUP: usize = 2;
 const TONE_HANDS: [&str; 6] = ["✋", "✋🏻", "✋🏼", "✋🏽", "✋🏾", "✋🏿"];
 const TONE_NAMES: [&str; 6] = ["Default", "Light", "Medium-light", "Medium", "Medium-dark", "Dark"];
+const HINT_FULL: &str = "Enter types it · Shift+Enter copies it · Ctrl+Enter or Ctrl+click collects several · \
+                         Ctrl+D favourite · Ctrl+K makes what you typed its shortcut · Ctrl+T skin tone · \
+                         Ctrl+Shift+T a tone for this emoji alone";
+const HINT: &str = "Enter types · Shift+Enter copies · Ctrl+Enter collects · Ctrl+D favourite · Ctrl+K shortcut";
 /// Enter presses this soon after opening are ignored: they belong to whatever launched the picker
 const ENTER_GRACE: Duration = Duration::from_millis(300);
 
@@ -57,9 +62,12 @@ gridview, gridview > child, scrolledwindow, viewport { background: none; padding
 gridview > child { border-radius: 10px; transition: background-color 90ms ease-out; }
 gridview > child:selected { background: color-mix(in srgb, var(--tray_accent) 42%, transparent); }
 .cell { font-size: 26px; min-width: 48px; min-height: 46px; }
+gridview.wide .cell { font-size: 18px; min-width: 170px; }
+.hint.collected { font-size: 1.1em; color: var(--tray_accent); }
 .empty { color: var(--tray_muted); margin: 40px 30px; }
 .foot { margin-top: 8px; padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--tray_text) 12%, transparent); }
-.preview { font-size: 32px; min-width: 46px; }
+.preview { font-size: 40px; min-width: 56px; }
+.preview.wide { font-size: 15px; }
 .name { font-weight: 600; }
 .hint { color: var(--tray_muted); font-size: 0.82em; }
 .tone { background: none; border: none; box-shadow: none; border-radius: 8px; min-width: 30px; min-height: 30px; padding: 0; font-size: 1.05em; }
@@ -69,22 +77,10 @@ scrollbar { background: none; }
 ";
 const TOUCH_CSS: &str = "
 .cell { font-size: 34px; min-width: 62px; min-height: 60px; }
+gridview.wide .cell { font-size: 18px; min-width: 190px; }
 .tabs button { min-width: 50px; min-height: 48px; }
 .tone { min-width: 44px; min-height: 44px; }
 ";
-
-fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"))
-}
-
-fn touch_mode() -> bool {
-    home().join(".local/state/hyprdots/touch-mode").exists()
-}
-
-fn gtk4_css_path() -> PathBuf {
-    let config = std::env::var_os("XDG_CONFIG_HOME").filter(|c| !c.is_empty()).map(PathBuf::from);
-    config.unwrap_or_else(|| home().join(".config")).join("gtk-4.0/gtk.css")
-}
 
 struct Ui {
     app: gtk::Application,
@@ -107,6 +103,10 @@ struct Ui {
     empty: gtk::Label,
     preview: gtk::Label,
     name: gtk::Label,
+    hint: gtk::Label,
+    /// What Ctrl+Enter has collected so far, to go in together
+    collected: RefCell<Vec<String>>,
+    columns: Cell<u32>,
     pick: Rc<RefCell<Option<Pick>>>,
     /// When the window opened, and the Enter press waiting for its release (see `key`)
     opened: Instant,
@@ -121,25 +121,7 @@ pub fn run(pick: Rc<RefCell<Option<Pick>>>) -> glib::ExitCode {
 }
 
 fn load_css(display: &gdk::Display) {
-    let theme_text = fs::read_to_string(home().join(".config/hypr/tray/theme.css")).ok();
-    let colours = theme::colours(theme_text.as_deref());
-    // the panel is solid, so the emoji read well over anything
-    let solid =
-        gdk::RGBA::parse(theme::get(&colours, "tray_bg")).map(|c| c.with_alpha(1.0)).unwrap_or(gdk::RGBA::BLACK);
-    let mut names = colours.clone();
-    names.push(("tray_solid".into(), solid.to_string()));
-    let live = theme::live_block(fs::read_to_string(gtk4_css_path()).ok().as_deref());
-    let parts = [
-        live,
-        theme::variables_css(&names, theme_text.as_deref()),
-        CSS.to_string(),
-        if touch_mode() { TOUCH_CSS.to_string() } else { String::new() },
-    ];
-    for (priority, css) in (800u32..).zip(parts) {
-        let provider = gtk::CssProvider::new();
-        provider.load_from_string(&css);
-        gtk::style_context_add_provider_for_display(display, &provider, priority);
-    }
+    theme::install(display, CSS, TOUCH_CSS);
 }
 
 fn build(app: &gtk::Application, pick: Rc<RefCell<Option<Pick>>>) {
@@ -213,7 +195,7 @@ fn build(app: &gtk::Application, pick: Rc<RefCell<Option<Pick>>>) {
         .build();
     let scroller = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
-        .min_content_height(if touch_mode() { 380 } else { 300 })
+        .min_content_height(if paths::touch_mode() { 380 } else { 300 })
         .propagate_natural_width(true)
         .child(&grid)
         .build();
@@ -230,12 +212,13 @@ fn build(app: &gtk::Application, pick: Rc<RefCell<Option<Pick>>>) {
     let name = gtk::Label::builder()
         .xalign(0.0)
         .ellipsize(gtk::pango::EllipsizeMode::End)
-        .max_width_chars(30)
+        .max_width_chars(46)
         .css_classes(["name"])
         .build();
     let hint = gtk::Label::builder()
         .xalign(0.0)
-        .label("Enter types it · Shift+Enter copies · Ctrl+D favourite")
+        .label(HINT)
+        .tooltip_text(HINT_FULL)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .css_classes(["hint"])
         .build();
@@ -287,6 +270,9 @@ fn build(app: &gtk::Application, pick: Rc<RefCell<Option<Pick>>>) {
         empty,
         preview,
         name,
+        hint,
+        collected: RefCell::new(Vec::new()),
+        columns: Cell::new(COLUMNS),
         pick,
         opened: Instant::now(),
         enter: Cell::new(None),
@@ -302,7 +288,13 @@ fn connect(ui: &Rc<Ui>, backdrop: &gtk::Box, panel: &gtk::Box) {
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
-        item.set_child(Some(&gtk::Label::builder().css_classes(["cell", "emoji"]).build()));
+        item.set_child(Some(
+            &gtk::Label::builder()
+                .css_classes(["cell", "emoji"])
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .max_width_chars(18)
+                .build(),
+        ));
     });
     factory.connect_bind(|_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
@@ -314,7 +306,22 @@ fn connect(ui: &Rc<Ui>, backdrop: &gtk::Box, panel: &gtk::Box) {
     ui.grid.set_factory(Some(&factory));
 
     let me = ui.clone();
-    ui.grid.connect_activate(move |_, position| me.choose(position, Action::Type));
+    ui.grid.connect_activate(move |grid, position| {
+        let ctrl = grid
+            .display()
+            .default_seat()
+            .and_then(|s| s.keyboard())
+            .is_some_and(|k| k.modifier_state().contains(gdk::ModifierType::CONTROL_MASK));
+        if ctrl {
+            me.collect(position);
+        } else {
+            // A click with some collected puts it in too, then all of them
+            if !me.collected.borrow().is_empty() {
+                me.collect(position);
+            }
+            me.choose(position, Action::Type);
+        }
+    });
     let me = ui.clone();
     ui.selection.connect_selected_notify(move |_| me.show_selected());
     let me = ui.clone();
@@ -369,7 +376,14 @@ impl Ui {
         let query = self.query();
         let tab = self.tab.get();
         let shown = if !query.is_empty() {
-            crate::search::search(&self.all, &query)
+            let mut found = crate::search::search(&self.all, &query);
+            // Your own shortcut comes first
+            let own = self.state.borrow().shortcut(&query).and_then(|e| self.index_of.get(e).copied());
+            if let Some(i) = own {
+                found.retain(|&f| f != i);
+                found.insert(0, i);
+            }
+            found
         } else {
             match tab {
                 RECENT => self.indexes(&self.state.borrow().recent),
@@ -377,9 +391,21 @@ impl Ui {
                 t => (0..self.all.len()).filter(|&i| self.all[i].group == t - FIRST_GROUP).collect(),
             }
         };
-        let tone = self.state.borrow().tone;
-        let texts: Vec<&str> = shown.iter().map(|&i| self.all[i].with_tone(tone)).collect();
+        let texts: Vec<&str> = {
+            let state = self.state.borrow();
+            shown.iter().map(|&i| self.all[i].with_tone(state.tone_for(self.all[i].emoji))).collect()
+        };
         self.model.splice(0, self.model.n_items(), &texts);
+        let wide = shown.iter().any(|&i| self.all[i].group == KAOMOJI);
+        let columns = if wide { WIDE_COLUMNS } else { COLUMNS };
+        self.columns.set(columns);
+        self.grid.set_min_columns(columns);
+        self.grid.set_max_columns(columns);
+        if wide {
+            self.grid.add_css_class("wide");
+        } else {
+            self.grid.remove_css_class("wide");
+        }
         let count = shown.len();
         *self.shown.borrow_mut() = shown;
 
@@ -426,17 +452,88 @@ impl Ui {
     }
 
     fn show_selected(&self) {
-        let tone = self.state.borrow().tone;
+        let state = self.state.borrow();
         match self.selected() {
             Some(e) => {
-                self.preview.set_text(e.with_tone(tone));
-                let star = if self.state.borrow().is_favourite(e.emoji) { "  ★" } else { "" };
-                self.name.set_text(&format!("{}{star}", capitalise(e.name)));
+                self.preview.set_text(e.with_tone(state.tone_for(e.emoji)));
+                if e.group == KAOMOJI {
+                    self.preview.add_css_class("wide");
+                } else {
+                    self.preview.remove_css_class("wide");
+                }
+                let star = if state.is_favourite(e.emoji) { "  ★" } else { "" };
+                let mut name = format!("{}{star}", capitalise(e.name));
+                if e.group < KAOMOJI {
+                    name += &format!("   {}", e.shortcode());
+                }
+                for word in state.shortcuts_of(e.emoji) {
+                    name += &format!("   “{word}”");
+                }
+                self.name.set_text(&name);
             }
             None => {
                 self.preview.set_text("");
                 self.name.set_text("");
             }
+        }
+        drop(state);
+        self.show_collected();
+    }
+
+    /// The footer's hint, or what is collected so far
+    fn show_collected(&self) {
+        let collected = self.collected.borrow();
+        if collected.is_empty() {
+            self.hint.set_text(HINT);
+            self.hint.remove_css_class("collected");
+        } else {
+            self.hint.set_text(&format!("{}   Enter puts them in · Backspace takes one back", collected.concat()));
+            self.hint.add_css_class("collected");
+        }
+    }
+
+    /// Ctrl+Enter: adds the selected emoji to what goes in together
+    fn collect(&self, position: u32) {
+        let Some(index) = self.shown.borrow().get(position as usize).copied() else { return };
+        let e = &self.all[index];
+        self.state.borrow_mut().picked(e.emoji);
+        self.save();
+        let text = e.with_tone(self.state.borrow().tone_for(e.emoji)).to_string();
+        self.collected.borrow_mut().push(text);
+        self.show_collected();
+    }
+
+    /// Ctrl+K: what is typed becomes this emoji's shortcut (or stops being it)
+    fn toggle_shortcut(&self) {
+        let query = self.query();
+        let Some(emoji) = self.selected().map(|e| e.emoji) else { return };
+        if query.is_empty() {
+            self.hint.set_text("Type a word first, pick the emoji, then Ctrl+K: that word finds it first from then on");
+            return;
+        }
+        let added = self.state.borrow_mut().toggle_shortcut(&query, emoji);
+        self.save();
+        self.show_selected();
+        self.hint.set_text(&if added {
+            format!("“{query}” now finds {emoji} first")
+        } else {
+            format!("“{query}” is no longer a shortcut")
+        });
+    }
+
+    /// Ctrl+Shift+T: a tone for this emoji alone
+    fn cycle_own_tone(&self) {
+        let Some(e) = self.selected() else { return };
+        if e.tones.is_none() {
+            return;
+        }
+        let emoji = e.emoji;
+        let position = self.selection.selected();
+        self.state.borrow_mut().cycle_own_tone(emoji);
+        self.save();
+        self.refresh();
+        if position < self.model.n_items() {
+            self.select(position);
         }
     }
 
@@ -484,12 +581,18 @@ impl Ui {
         }
     }
 
+    /// Enter or a click: what is collected, if anything is, otherwise this one.
     fn choose(&self, position: u32, action: Action) {
-        let Some(index) = self.shown.borrow().get(position as usize).copied() else { return };
-        let e = &self.all[index];
-        self.state.borrow_mut().picked(e.emoji);
-        self.save();
-        let emoji = e.with_tone(self.state.borrow().tone).to_string();
+        let collected = self.collected.take();
+        let emoji = if !collected.is_empty() {
+            collected.concat()
+        } else {
+            let Some(index) = self.shown.borrow().get(position as usize).copied() else { return };
+            let e = &self.all[index];
+            self.state.borrow_mut().picked(e.emoji);
+            self.save();
+            e.with_tone(self.state.borrow().tone_for(e.emoji)).to_string()
+        };
         *self.pick.borrow_mut() = Some(Pick { emoji, action });
         self.close();
     }
@@ -507,8 +610,9 @@ impl Ui {
         let now = self.selection.selected() as i64;
         let next = (now + step).clamp(0, n - 1);
         // Up from the top row and down from the bottom row stay put, rather than jumping to the ends
-        if (step == -(COLUMNS as i64) && now < COLUMNS as i64)
-            || (step == COLUMNS as i64 && now + step >= n && now / COLUMNS as i64 == (n - 1) / COLUMNS as i64)
+        let columns = self.columns.get() as i64;
+        if (step == -columns && now < columns)
+            || (step == columns && now + step >= n && now / columns == (n - 1) / columns)
         {
             return;
         }
@@ -526,14 +630,18 @@ impl Ui {
     fn key(&self, key: gdk::Key, mods: gdk::ModifierType) -> glib::Propagation {
         let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
         let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
-        let columns = COLUMNS as i64;
+        let columns = self.columns.get() as i64;
         match key {
             gdk::Key::Escape => self.close(),
             // Picks on release, and only after a press made here: the Enter that ran the launch command is often
             // still down when the window opens, and would otherwise pick the first emoji at once
             gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => {
                 if self.opened.elapsed() >= ENTER_GRACE {
-                    self.enter.set(Some(if shift { Action::Copy } else { Action::Type }));
+                    if ctrl {
+                        self.collect(self.selection.selected());
+                    } else {
+                        self.enter.set(Some(if shift { Action::Copy } else { Action::Type }));
+                    }
                 }
             }
             gdk::Key::Left => self.move_by(-1),
@@ -545,6 +653,12 @@ impl Ui {
             gdk::Key::Tab => self.set_tab((self.tab.get() + 1) % self.tabs.len()),
             gdk::Key::ISO_Left_Tab => self.set_tab((self.tab.get() + self.tabs.len() - 1) % self.tabs.len()),
             gdk::Key::d | gdk::Key::D if ctrl => self.toggle_favourite(),
+            gdk::Key::k | gdk::Key::K if ctrl => self.toggle_shortcut(),
+            gdk::Key::t | gdk::Key::T if ctrl && shift => self.cycle_own_tone(),
+            gdk::Key::BackSpace if self.entry.text().is_empty() && !self.collected.borrow().is_empty() => {
+                self.collected.borrow_mut().pop();
+                self.show_collected();
+            }
             gdk::Key::t | gdk::Key::T if ctrl => {
                 let tone = self.state.borrow().tone;
                 self.set_tone((tone + 1) % TONE_HANDS.len());
