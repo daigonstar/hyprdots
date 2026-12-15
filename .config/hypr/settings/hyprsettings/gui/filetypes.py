@@ -35,40 +35,53 @@ def app_icon(app_id: str | None) -> Gtk.Image:
     return image
 
 
+def _subtitle(subtitle: str, mixed: bool) -> str:
+    return subtitle + ("  ·  some of these types use another app" if mixed else "")
+
+
 def chooser_row(win, title: str, subtitle: str, mimes: list[str]) -> Adw.ActionRow:
     installed = apps()
-    options = mimeapps.candidates(mimes, installed)
     main, mixed = mimeapps.category_state(mimes, installed)
-    row = Adw.ActionRow(title=title, subtitle=subtitle + ("  ·  some of these types use another app" if mixed else ""), use_markup=False)
-    icon = app_icon(main)
-    row.add_prefix(icon)
-    if not options:
+    row = Adw.ActionRow(title=title, subtitle=_subtitle(subtitle, mixed), use_markup=False)
+    icon_holder = [app_icon(main)]
+    row.add_prefix(icon_holder[0])
+    if not mimeapps.candidates(mimes, installed) and main is None:
         row.add_suffix(Gtk.Label(label="No installed app can open these", css_classes=["dim-label"]))
         return row
-    ids = [i for i, _ in options]
-    names = [n for _, n in options]
-    if main not in ids:
-        ids.insert(0, None)
-        names.insert(0, "Nothing chosen")
-    drop = Gtk.DropDown(model=Gtk.StringList.new(names), valign=Gtk.Align.CENTER, enable_search=len(names) > 12)
+    ids, names, selected = mimeapps.choices(mimes, installed, main)
+    model = Gtk.StringList.new(names)
+    drop = Gtk.DropDown(model=model, valign=Gtk.Align.CENTER, enable_search=len(names) > 12)
     drop.set_expression(Gtk.PropertyExpression.new(Gtk.StringObject, None, "string"))
-    drop.set_selected(ids.index(main))
+    drop.set_selected(selected)
+    current = [main]  # what is set now: tidying the list below moves the selection, which is not a new pick
 
     def picked(d, _p):
         app_id = ids[d.get_selected()]
-        if app_id is None:
+        if app_id is None or app_id == current[0]:
             return
         ok, why = mimeapps.set_default(app_id, mimes)
-        if ok:
-            win.toast(f"{title} now open with {installed[app_id]['name']}.")
-            row.remove(icon_holder[0])
-            icon_holder[0] = app_icon(app_id)
-            row.add_prefix(icon_holder[0])
-        else:
+        if not ok:
             win.toast(why)
-    icon_holder = [icon]
+            return
+        current[0] = app_id
+        win.toast(f"{title} now open with {installed[app_id]['name']}.")
+        row.remove(icon_holder[0])
+        icon_holder[0] = app_icon(app_id)
+        row.add_prefix(icon_holder[0])
+        if ids[0] is None:  # something is chosen now, so "Nothing chosen" goes
+            ids.pop(0)
+            model.remove(0)
+            d.set_selected(ids.index(app_id))
+        row.set_subtitle(_subtitle(subtitle, mimeapps.category_state(mimes, installed)[1]))
     drop.connect("notify::selected", picked)
     row.add_suffix(drop)
+    return row
+
+
+def broken_row(title: str, error: Exception) -> Adw.ActionRow:
+    """Stands in for a row that could not be built, so one odd entry cannot take the whole page down."""
+    row = Adw.ActionRow(title=title, subtitle=f"Could not read the current choice: {error}", use_markup=False)
+    row.add_prefix(Gtk.Image(icon_name="dialog-warning-symbolic"))
     return row
 
 
@@ -84,7 +97,10 @@ def build(win) -> Gtk.Widget:
     refresh.connect("clicked", reread)
     group.set_header_suffix(refresh)
     for label, what, mimes in mimeapps.CATEGORIES:
-        group.add(chooser_row(win, label, what, mimes))
+        try:
+            group.add(chooser_row(win, label, what, mimes))
+        except Exception as e:  # noqa: BLE001 - show the problem on its row, keep the rest of the page
+            group.add(broken_row(label, e))
     column.append(group)
 
     other = Adw.PreferencesGroup(title="Something else")

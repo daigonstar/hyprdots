@@ -51,6 +51,25 @@ class MimeTest(unittest.TestCase):
         (self.home / "cfg" / "mimeapps.list").write_text("[Default Applications]\nimage/png=viewer.desktop\nimage/svg+xml=editor.desktop\n")
         self.assertEqual(mimeapps.category_state(["image/png", "image/svg+xml"], APPS), ("viewer.desktop", True))
 
+    def test_wildcard_types_count(self):
+        apps = {**APPS, "any.desktop": {"name": "Any image", "mimes": ["image/*"], "hidden": False}}
+        self.assertIn(("any.desktop", "Any image"), mimeapps.candidates(["image/png"], apps))
+        self.assertNotIn(("any.desktop", "Any image"), mimeapps.candidates(["video/mp4"], apps))
+
+    def test_choices_keep_the_current_app(self):
+        mimes = ["image/png", "image/svg+xml"]
+        self.assertEqual(mimeapps.choices(mimes, APPS, "viewer.desktop"),
+                         (["viewer.desktop", "editor.desktop"], ["Viewer", "Editor"], 0))
+        self.assertEqual(mimeapps.choices(mimes, APPS, None),
+                         ([None, "viewer.desktop", "editor.desktop"], ["Nothing chosen", "Viewer", "Editor"], 0))
+        # The default is an app hidden from menus: it used to crash the GTK page, now it is shown as it is
+        ids, names, index = mimeapps.choices(mimes, APPS, "hidden.desktop")
+        self.assertEqual((ids[index], names[index]), ("hidden.desktop", "Hidden (hidden)"))
+        # The default does not list the type itself
+        apps = {**APPS, "other.desktop": {"name": "Other", "mimes": [], "hidden": False}}
+        ids, names, index = mimeapps.choices(mimes, apps, "other.desktop")
+        self.assertEqual((ids[index], names[index]), ("other.desktop", "Other"))
+
     def test_resolve_type(self):
         self.assertEqual(mimeapps.resolve_type(".png"), "image/png")
         self.assertEqual(mimeapps.resolve_type("Video/MP4"), "video/mp4")
