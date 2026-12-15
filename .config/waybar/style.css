@@ -111,11 +111,17 @@
     color: @theme_icons;
 }
 #custom-updates.pending,
-#custom-updates.critical {
+#custom-updates.critical,
+#custom-updates.hyprdots {
     background: @theme_attention;
     color: @theme_base;
     border-radius: 8px;
     margin: 0px 3px;
+}
+/* A hyprdots update (new commits for update.sh) is waiting: purple, whatever the theme */
+#custom-updates.hyprdots {
+    background: #9b59b6;
+    color: #ffffff;
 }
 #custom-noti.notification {
     color: @theme_attention;
