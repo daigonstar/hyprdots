@@ -47,6 +47,16 @@ SOUND_DIR = Path("/usr/share/sounds/freedesktop/stereo")
 SOUNDLESS_APPS = ("Screenshot", "Screen recording", "Colour picker")  # they have their own sound, or you just asked for them
 LOCK = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "quick-tray.lock"
 SCRIPTS = "~/.config/hypr/scripts"
+MODE_LABELS = {"normal": "Everyday", "gaming": "Gaming", "work": "Work", "focus": "Focus"}
+
+
+def desktop_mode():
+    """The desktop mode modes/modes.py last switched to"""
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "hyprdots" / "mode.json"
+    try:
+        return json.loads(state.read_text()).get("mode", "normal")
+    except (OSError, ValueError, AttributeError):
+        return "normal"
 EDGE = 10  # from the top and right of the screen; the panel's own 10px margin (room for its shadow) comes on top
 WIDTH = 400
 SAMPLE_SECONDS = 2
@@ -68,6 +78,7 @@ ICON = {
     "close": "\U000f0156", "clear": "\U000f00e2", "previous": "\U000f04ae", "play_pause": "\U000f040e", "next": "\U000f04ad",
     "music": "\U000f075a", "record": "\U000f044a", "colour": "\U000f03d8", "emoji": "\U000f01f5",
     "overview": "\U000f0570", "notes": "\U000f082e", "disks": "\U000f02ca", "sounds": "\U000f009e", "eject": "\U000f01ea",
+    "mode": "\U000f062e",
 }
 
 # Used until the settings app has written theme.css
@@ -514,6 +525,8 @@ class Tray(Gtk.Window):
         self.vpn = Tile(ICON["vpn"], "VPN", self.toggle_vpn, self.network_settings)
         self.dnd_tile = Tile(ICON["bell"], "Do not disturb", self.toggle_dnd)
         self.game = Tile(ICON["game"], "Game mode", self.toggle_game)
+        # Everyday, Gaming, Work, Focus: several settings in one click (modes/modes.py). Right click: back to Everyday
+        self.mode = Tile(ICON["mode"], "Desktop mode", self.next_mode, self.everyday_mode)
         self.awake = Tile(ICON["awake"], "Stay awake", self.toggle_awake)
         self.night = Tile(ICON["night"], "Night light", self.toggle_night)
         self.sounds = Tile(ICON["sounds"], "System sounds", self.toggle_sounds)
@@ -530,7 +543,7 @@ class Tray(Gtk.Window):
         tiles.set_column_spacing(8)
         tiles.set_row_spacing(8)
         tiles.set_can_focus(False)
-        for tile in (self.wifi, self.ethernet, self.bluetooth, self.vpn, self.dnd_tile, self.awake, self.game,
+        for tile in (self.wifi, self.ethernet, self.bluetooth, self.vpn, self.dnd_tile, self.awake, self.game, self.mode,
                      self.record, self.sounds, self.night, self.profile, self.airplane, self.touchpad, self.rotation):
             tiles.add(tile)
             tile.get_parent().set_can_focus(False)
@@ -744,6 +757,13 @@ class Tray(Gtk.Window):
         # The script turns animations off, or restores the desktop and restarts the bar and notifications
         self.launch(f"{SCRIPTS}/gamemode.sh")
 
+    def next_mode(self):
+        # The tray stays open, so you can click on to the mode you want
+        self.command("python3", str(HERE.parent / "modes/modes.py"), "next")
+
+    def everyday_mode(self):
+        self.command("python3", str(HERE.parent / "modes/modes.py"), "set", "normal")
+
     def toggle_awake(self):
         if self.inhibitor and self.inhibitor.poll() is None:
             self.inhibitor.terminate()
@@ -837,6 +857,7 @@ class Tray(Gtk.Window):
             if kind in ("vpn", "wireguard"):
                 s["vpns"].append((name.replace("\\:", ":"), rest == "yes"))
         s["game"] = (run("hyprctl", "getoption", "animations:enabled").split() + ["", "true"])[1] == "false"
+        s["mode"] = desktop_mode()
         s["record_present"] = bool(shutil.which("gpu-screen-recorder"))
         s["recording_since"] = recording_since()
         s["night_present"] = bool(shutil.which("hyprsunset"))
@@ -891,6 +912,7 @@ class Tray(Gtk.Window):
         active = [name for name, on in s["vpns"] if on]
         self.vpn.show_state(bool(active), active[0] if active else "Off")
         self.game.show_state(s["game"], "On" if s["game"] else "Off")
+        self.mode.show_state(s["mode"] != "normal", MODE_LABELS.get(s["mode"], "Everyday"))
         awake = bool(self.inhibitor and self.inhibitor.poll() is None)
         self.awake.show_state(awake, "Screen stays on" if awake else "Off")
         self.record.present(s["record_present"])

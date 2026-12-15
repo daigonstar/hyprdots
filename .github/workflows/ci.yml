@@ -80,6 +80,9 @@ jobs:
       - name: Launcher tests
         working-directory: .config/hypr/launcher
         run: /usr/bin/python3 -m unittest discover -s tests -v
+      - name: Desktop modes tests
+        working-directory: .config/hypr/modes
+        run: /usr/bin/python3 -m unittest discover -s tests -v
 
   notes-rust:
     name: Notes (Rust) builds and passes its tests
