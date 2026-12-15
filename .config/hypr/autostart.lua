@@ -39,7 +39,7 @@ hl.on("hyprland.start", function()
         "python3 ~/.config/hypr/welcome/welcome.py",  -- only at the first login
         -- lets Thunar ("Open terminal here") and other exo-open callers find your terminal
         "~/.config/hypr/scripts/exo-terminal.sh '" .. terminal:gsub("'", "'\\''") .. "'",
-        "wl-paste --watch clipvault store",
+        "~/.config/hypr/scripts/clipboard-watch.sh",  -- clipboard history, pictures too, never from password managers
         -- Detects games launched from Steam, Lutris, Heroic, or bare
         -- Wine/Proton/gamescope wrappers (no shared window class exists
         -- across launchers) and routes them to workspace 3, fullscreen.
