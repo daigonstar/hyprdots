@@ -50,6 +50,9 @@ Anything your PC lacks is left out, so battery, brightness, touchpad and airplan
 
 USB drives mount when you plug them in, with a notification to open them, and drives inside the PC are left alone (`.config/hypr/udiskie.yml`). When a screen comes back, its workspaces return to it.
 
+### Clipboard history
+**Super + Ctrl + C** shows what you copied, newest first, pictures as thumbnails. Type to search, **Enter** pastes it into the window you were in, **Shift + Enter** only copies it, **Ctrl + P** pins it so it is never forgotten, and **Delete** removes it. Anything copied while a password manager is open is never kept, and the rest is forgotten after 14 days.
+
 ### Notes
 **Super + I** drops a scratchpad down from the top of the screen you are on, like a drop-down terminal. Each tab is a note, saved as you type, so open tabs are still there after a restart. **Closing a tab deletes its note** (to the bin): notes last as long as their tab. **Ctrl + Shift + S** saves a copy to keep, as Markdown or plain text, anywhere.
 

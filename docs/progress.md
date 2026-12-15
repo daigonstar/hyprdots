@@ -23,7 +23,7 @@ How a new Rust program fits in, following Notes (`.config/hypr/notes/rs`):
 |---|---|---|---|
 | Emoji picker | rofimoji + wtype (`scripts/emoji.sh`) | `SUPER + period` (`emoji`) | **Built** (`.config/hypr/emoji`). 15 tests, CI job `emoji-rust`. Checked on the desktop: opens, themed, search, arrow keys, Escape, toggle. Checked: a pick reaches the clipboard and pastes into the Claude app. Not yet checked by hand: typing into a terminal, Shift+Enter copy, touch mode |
 | Updates window | `ghostty -e paru -Syu && flatpak update` (bar's update icon) | waybar `custom/updates` click | **Built** (`.config/hypr/updates`). 12 tests, CI job `updates-rust`. Checked on the desktop with stubbed sudo/paru/flatpak: list, password prompt opens the terminal, progress through pacman, AUR build and Flatpak, restart button after a kernel. Not yet checked by hand: a real update, Schedule pop-over, a timer firing, touch mode |
-| Clipboard history window | `clipvault list \| rofi -dmenu` | `SUPER + CTRL + C` (`clipboard`) | Not started. clipvault stays the store, and this is a window over it |
+| Clipboard history window | `clipvault list \| rofi -dmenu` | `SUPER + CTRL + C` (`clipboard`) | **Built** (`.config/hypr/clipboard`). Text and pictures (thumbnails), search, pins kept outside clipvault so they never expire, Delete removes, pastes like the emoji picker. 9 tests, CI job `clipboard-rust`. Checked in a virtual X screen: list, thumbnails, search, pinning. Not yet checked by hand on Hyprland: paste into apps and terminals, touch mode |
 
 ## Log
 
@@ -36,3 +36,8 @@ How a new Rust program fits in, following Notes (`.config/hypr/notes/rs`):
   `flatpak update -y` in a pty shown in a Terminal drop-down, read for the progress bar. Schedule is a one-off user
   timer in ~/.local/share/systemd/user that opens the window with `--start`. `updates/updates.sh` falls back to the old
   terminal command; installer and `update.sh` run `updates/build.sh`.
+- 2026-12-15: shared crate `common/rs` (theme, paths, paste) for every Rust window. Clipboard history window in Rust
+  (gtk4-rs + layer-shell) over clipvault: text and picture thumbnails, search, pins in
+  ~/.local/state/hyprdots/clipboard, Delete removes. `clipboard/clipboard.sh` falls back to the rofi list; installer and
+  `update.sh` run `clipboard/build.sh`. clipvault is now started by `scripts/clipboard-watch.sh`, which also keeps
+  pictures and skips password managers.

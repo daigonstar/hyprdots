@@ -555,7 +555,7 @@ class Tray(Gtk.Window):
         jobs = Gtk.Box(homogeneous=True)
         for icon, tip, command, delay in (
                 (ICON["screenshot"], "Screenshot a region", f"{SCRIPTS}/screenshot.sh region", 0.4),
-                (ICON["clipboard"], "Clipboard history", "clipvault list | rofi -dmenu -display-columns 2 | clipvault get | wl-copy", 0),
+                (ICON["clipboard"], "Clipboard history", "~/.config/hypr/clipboard/clipboard.sh", 0),
                 (ICON["wallpaper"], "Wallpaper picker", "~/.config/rofi/wallpaper/wallpaper.sh", 0),
                 (ICON["keybinds"], "Keybind cheatsheet", "~/.config/hypr/cheatsheet/cheatsheet.sh", 0),
                 (ICON["notes"], "Notes (Super+I)", "~/.config/hypr/notes/notes.sh", 0.2),

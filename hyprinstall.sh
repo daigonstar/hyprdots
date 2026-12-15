@@ -556,6 +556,9 @@ run_cmd "\"$DOTFILES_DIR/hypr/emoji/build.sh\"" || log "WARN" "Could not build t
 # The Updates window (the update icon on the bar) in Rust. Until it is built, or if the build fails, the icon opens a terminal
 echo "🔄 Building the Updates window..."
 run_cmd "\"$DOTFILES_DIR/hypr/updates/build.sh\"" || log "WARN" "Could not build the Updates window; the update icon opens a terminal. Run ~/.config/hypr/updates/build.sh to try again"
+# The clipboard history window (Super+Ctrl+C) in Rust. Until it is built, or if the build fails, it is a rofi list
+echo "📋 Building the clipboard history window..."
+run_cmd "\"$DOTFILES_DIR/hypr/clipboard/build.sh\"" || log "WARN" "Could not build the clipboard history window; Super+Ctrl+C opens a rofi list. Run ~/.config/hypr/clipboard/build.sh to try again"
 
 # Thunar's "Open Terminal Here" needs a stand-in for xfce4-mime-helper (installed into ~/.local/bin)
 # and to know which terminal to open; hypr-settings re-runs this when the terminal is changed
