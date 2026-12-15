@@ -1,20 +1,24 @@
 //! What is waiting to be updated: official packages (checkupdates, which reads a copy of the databases and needs no
-//! root), AUR packages (paru -Qua) and Flatpak apps. The same three sources as waybar/scripts/updates.sh.
+//! root), AUR packages (paru -Qua), Flatpak apps, and new commits to hyprdots itself (what update.sh brings in). The
+//! same four sources as waybar/scripts/updates.sh.
 
+use std::path::PathBuf;
 use std::process::Command;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Source {
+    Hyprdots,
     Official,
     Aur,
     Flatpak,
 }
 
 impl Source {
-    pub const ALL: [Source; 3] = [Source::Official, Source::Aur, Source::Flatpak];
+    pub const ALL: [Source; 4] = [Source::Hyprdots, Source::Official, Source::Aur, Source::Flatpak];
 
     pub fn title(self) -> &'static str {
         match self {
+            Source::Hyprdots => "Hyprdots",
             Source::Official => "Official packages",
             Source::Aur => "AUR",
             Source::Flatpak => "Flatpak apps",
@@ -33,7 +37,7 @@ pub struct Update {
 impl Update {
     /// Updated, it takes a restart to be in use (the same list as assistant/agent_monitor.py, plus the Surface kernel).
     pub fn needs_restart(&self) -> bool {
-        self.source != Source::Flatpak && is_core(&self.name)
+        matches!(self.source, Source::Official | Source::Aur) && is_core(&self.name)
     }
 }
 
@@ -67,9 +71,39 @@ impl Check {
     }
 }
 
-/// Runs the three checks. Blocks for as long as they take (checkupdates syncs a copy of the databases).
+/// The hyprdots checkout (~/.config/hypr is a link into it) and the branch update.sh follows: the saved
+/// .update-branch, or main. None when it is not a git checkout.
+pub fn dots_repo() -> Option<(PathBuf, String)> {
+    let hypr = std::fs::canonicalize(crate::app::home().join(".config/hypr")).ok()?;
+    let repo = hypr.parent()?.parent()?.to_path_buf();
+    if !repo.join(".git").exists() {
+        return None;
+    }
+    let branch = std::fs::read_to_string(repo.join(".update-branch")).unwrap_or_default().trim().to_string();
+    Some((repo, if branch.is_empty() { "main".into() } else { branch }))
+}
+
+/// Runs the four checks. Blocks for as long as they take (checkupdates syncs a copy of the databases).
 pub fn run() -> Check {
     let mut check = Check::default();
+    if let Some((repo, branch)) = dots_repo() {
+        let dir = repo.to_string_lossy().into_owned();
+        // Only moves git's copy of the remote branch; offline, the last fetch is compared instead
+        let fetched = output("git", &["-C", &dir, "fetch", "--quiet", "origin", &branch]);
+        let range = format!("HEAD..refs/remotes/origin/{branch}");
+        match output("git", &["-C", &dir, "log", "--format=%h%x09%s", &range]) {
+            Ok((0, out)) => check.updates.extend(parse_commits(&out)),
+            Ok((_, err)) => check.errors.push(format!("Hyprdots: {}", last_line(&err, "git log failed"))),
+            Err(e) => check.errors.push(format!("Hyprdots: {e}")),
+        }
+        // Offline, the last fetch is still compared above; just say this one could not be checked
+        match &fetched {
+            Ok((0, _)) | Err(_) => {}
+            Ok((_, err)) => check
+                .errors
+                .push(format!("Hyprdots: could not check for new changes ({})", last_line(err, "git fetch failed"))),
+        }
+    }
     match output("checkupdates", &[]) {
         Ok((0, out)) => check.updates.extend(parse_arrows(&out, Source::Official)),
         Ok((2, _)) => {}
@@ -98,6 +132,22 @@ pub fn run() -> Check {
         }
     }
     check
+}
+
+/// `hash<TAB>subject` lines from git log, newest first: one entry per new hyprdots commit
+pub fn parse_commits(text: &str) -> Vec<Update> {
+    text.lines()
+        .filter_map(|l| {
+            let (hash, subject) = l.split_once('\t')?;
+            let hash = hash.trim();
+            (!hash.is_empty()).then(|| Update {
+                source: Source::Hyprdots,
+                name: subject.trim().into(),
+                old: String::new(),
+                new: hash.into(),
+            })
+        })
+        .collect()
 }
 
 /// `name old -> new` lines, from checkupdates and paru -Qua (paru adds `[ignored]` to packages it will skip).
@@ -149,6 +199,7 @@ fn output(program: &str, args: &[&str]) -> Result<(i32, String), String> {
         .args(args)
         .env_remove("LD_PRELOAD")
         .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0") // git fetch must fail, not wait for a password nobody sees
         .output()
         .map_err(|e| format!("could not run {program}: {e}"))?;
     let code = out.status.code().unwrap_or(-1);
@@ -185,6 +236,15 @@ mod tests {
         assert_eq!((got[0].name.as_str(), got[0].old.as_str(), got[0].new.as_str()), ("Firefox", "134.0", "135.0"));
         assert_eq!((got[1].old.as_str(), got[1].new.as_str()), ("24.08", "24.08"));
         assert!(!got[1].needs_restart(), "a Flatpak runtime called mesa is not the system's");
+    }
+
+    #[test]
+    fn commits() {
+        let got = parse_commits("022298c\tMerge pull request #30\ncb490aa\tlinux\n\nnot a commit\n");
+        assert_eq!(got.len(), 2);
+        assert_eq!((got[0].name.as_str(), got[0].new.as_str()), ("Merge pull request #30", "022298c"));
+        assert!(got.iter().all(|u| u.source == Source::Hyprdots && u.old.is_empty()));
+        assert!(!got[1].needs_restart(), "a commit called linux is not the kernel");
     }
 
     #[test]
