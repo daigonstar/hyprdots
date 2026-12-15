@@ -2096,6 +2096,7 @@ class Assistant(Adw.Application):
         self.attachments = []
         self.terminal = None
         self.window = None
+        self.pending_ask = None  # a question from the launcher (--ask), asked once the window is up
 
     # Setup
     def do_activate(self):
@@ -2270,6 +2271,10 @@ class Assistant(Adw.Application):
         health = plain(agent.health_summary()).replace(" ask me about them", "").replace("health monitor: ", "")
         lines.append((health, "⚠" in health))
         ui(self._show_status, lines)
+        # A question from the launcher waits for Ollama, so it is not asked of a server that is still starting
+        question, self.pending_ask = self.pending_ask, None
+        if question:
+            ui(self.ask, question)
 
     def _show_status(self, lines):
         while child := self.status_box.get_first_child():
@@ -2705,7 +2710,10 @@ class Assistant(Adw.Application):
         terminal.connect("activate", lambda *_: self.show_terminal(not self.term_revealer.get_reveal_child()))
         stop = Gio.SimpleAction.new("stop", None)
         stop.connect("activate", lambda *_: self.stop())
-        for action in (approvals, reasoning, effort, mode, paste, clear, terminal, stop):
+        # A question from the launcher ("! ..."), sent here by a second copy started with --ask
+        ask = Gio.SimpleAction.new("ask", GLib.VariantType.new("s"))
+        ask.connect("activate", lambda _a, v: self.ask(v.get_string()))
+        for action in (approvals, reasoning, effort, mode, paste, clear, terminal, stop, ask):
             self.add_action(action)
         self.actions = {a.get_name(): a for a in (approvals, reasoning, effort, mode)}
         self.set_accels_for_action("app.terminal", ["<Control>grave"])
@@ -2896,6 +2904,22 @@ class Assistant(Adw.Application):
             return True
         return False
 
+    def ask(self, text):
+        """A question from outside the window (the launcher). It is sent as if typed, so everything it leads to goes
+        through the usual approvals. A /command is only put in the box: the launcher must not be able to change
+        settings such as approvals. While an answer is still coming, the question waits in the box."""
+        text = (text or "").strip()
+        if self.window:
+            self.window.present()
+        if not text:
+            return
+        if text.startswith("/") or self.worker:
+            self._set_text(text)
+            self.toast("Your question is in the box: press Enter to send it" if not self.worker
+                       else "Hearthling is still answering: your question is in the box")
+            return
+        self.send(text)
+
     def send(self, text=None, quiet=False):
         text = (text if text is not None else self._text()).strip()
         if self.worker or not (text or self.attachments):
@@ -3048,8 +3072,24 @@ class Assistant(Adw.Application):
 APP = Assistant()
 
 
+def asked():
+    """The question after --ask, or None"""
+    if "--ask" not in sys.argv:
+        return None
+    i = sys.argv.index("--ask")
+    return " ".join(sys.argv[i + 1:]).strip()
+
+
 def main():
     GLib.set_application_name("Hearthling")  # shown by the file picker and other system dialogs
+    question = asked()
+    if question is not None:
+        # Already open: hand the question to that window and leave. Otherwise open, then ask (see do_activate).
+        APP.register(None)
+        if APP.get_is_remote():
+            APP.activate_action("ask", GLib.Variant.new_string(question))
+            return 0
+        APP.pending_ask = question
     install_hooks()
     return APP.run([sys.argv[0]])
 

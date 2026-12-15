@@ -1,5 +1,5 @@
 """What the launcher shows for what you type: installed apps (ranked by match and by how often you open them),
-plus a calculator, commands (>), web search (?) and power actions. No GTK here, so it can be tested on its own:
+plus a calculator, commands (>), web search (?), questions for Hearthling (!) and power actions. No GTK here, so it can be tested on its own:
 
     python3 search.py "fire"        prints the results for a query"""
 
@@ -59,7 +59,7 @@ POWER_ICONS = {"lock": "\U000f033e", "sleep": "\U000f04b2", "log out": "\U000f03
 
 @dataclass
 class Result:
-    kind: str                 # app | calc | command | web | power
+    kind: str                 # app | calc | command | web | ask | power
     title: str
     subtitle: str = ""
     app_id: str = ""          # desktop id for apps
@@ -201,6 +201,12 @@ def extras(query: str, engine: str) -> list[Result]:
     if q.startswith(">") and q[1:].strip():
         cmd = q[1:].strip()
         out.append(Result("command", f"Run {cmd}", "In your terminal", glyph="\U000f018d", value=cmd, score=1000))
+    elif q.startswith("!") and q[1:].strip():
+        question = q[1:].strip()
+        # Hearthling's own window answers, with its usual approvals for anything it does (assistant-toggle.sh --ask)
+        out.append(Result("ask", f"Ask Hearthling: {question}", "The answer opens in Hearthling", glyph="\U000f0b79",
+                          value=question, score=1000,
+                          extra={"cmd": ["~/.config/hypr/scripts/assistant-toggle.sh", "--ask", question]}))
     elif q.startswith("?") and q[1:].strip():
         terms = q[1:].strip()
         url = SEARCH_ENGINES.get(engine, SEARCH_ENGINES["duckduckgo"]).format(urllib.parse.quote_plus(terms))
@@ -223,7 +229,7 @@ def extras(query: str, engine: str) -> list[Result]:
 def search(query: str, apps: list[Result], usage: dict, engine: str = "duckduckgo", rank_by_use: bool = True) -> list[Result]:
     q = query.strip()
     special = extras(q, engine)
-    if q.startswith((">", "?")):
+    if q.startswith((">", "?", "!")):
         return special
     found = []
     for app in apps:
@@ -246,6 +252,8 @@ def mode_label(query: str) -> str:
         return "RUN"
     if q.startswith("?"):
         return "WEB"
+    if q.startswith("!"):
+        return "ASK"
     return "SUM" if calculate(q) is not None else "SEARCH"
 
 
