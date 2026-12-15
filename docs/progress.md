@@ -9,7 +9,8 @@ Python program is ported only for a measured reason, such as slow start-up, runn
 How a new Rust program fits in, following Notes (`.config/hypr/notes/rs`):
 
 - gtk4-rs + gtk4-layer-shell, the same as the notes window and the Python overlays, so it looks and behaves like them.
-- Colours and font from the Theme page, read the way `notes/rs/src/theme.rs` reads them.
+- Colours, font, paths and pasting come from the shared crate `.config/hypr/common/rs` (`hyprdots-common`), so a fix
+  reaches every window. Add it as a path dependency, and add its folder to `build.sh`'s source hash.
 - A `build.sh` builds it into `~/.local/lib/hyprdots/` when its source changes. The installer and `update.sh` run it.
 - The launch script falls back to the tool it replaces when the binary is missing, so a failed build never leaves a
   keybind dead.

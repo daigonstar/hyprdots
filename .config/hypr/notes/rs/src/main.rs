@@ -8,7 +8,6 @@
 mod app;
 mod markdown;
 mod notebook;
-mod theme;
 
 use gtk::glib;
 
@@ -26,7 +25,12 @@ fn main() -> glib::ExitCode {
             }
         },
         Some("--version") => {
-            println!("hyprdots-notes {} (gtk {}.{})", env!("CARGO_PKG_VERSION"), gtk::major_version(), gtk::minor_version());
+            println!(
+                "hyprdots-notes {} (gtk {}.{})",
+                env!("CARGO_PKG_VERSION"),
+                gtk::major_version(),
+                gtk::minor_version()
+            );
             glib::ExitCode::SUCCESS
         }
         _ => app::run(),

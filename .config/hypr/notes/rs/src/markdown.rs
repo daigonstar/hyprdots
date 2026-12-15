@@ -91,7 +91,9 @@ pub fn spans(text: &str) -> Vec<(usize, usize, &'static str)> {
 /// What Enter at the end of a list line should do: the text to start the next line with (None for a plain newline), and
 /// whether to clear this line instead, which ends the list when the item is empty.
 pub fn next_item(line: &str) -> (Option<String>, bool) {
-    let Some(m) = RULES.list_item.captures(line) else { return (None, false) };
+    let Some(m) = RULES.list_item.captures(line) else {
+        return (None, false);
+    };
     let get = |i| m.get(i).map_or("", |g| g.as_str());
     let (indent, bullet, boxed, number, dot, space, rest) = (get(1), get(2), get(3), get(4), get(5), get(6), get(7));
     if rest.trim().is_empty() {
@@ -156,7 +158,9 @@ mod tests {
     #[test]
     fn headings_and_inline() {
         let got = tags("# Title\nsome **bold** and *it* and `code` ~~gone~~\n");
-        for (text, tag) in [("# Title", "h1"), ("**bold**", "bold"), ("*it*", "italic"), ("`code`", "code"), ("~~gone~~", "strike")] {
+        for (text, tag) in
+            [("# Title", "h1"), ("**bold**", "bold"), ("*it*", "italic"), ("`code`", "code"), ("~~gone~~", "strike")]
+        {
             assert!(has(&got, text, tag), "{text} {tag} in {got:?}");
         }
     }

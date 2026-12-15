@@ -5,10 +5,10 @@
 
 use crate::markdown;
 use crate::notebook::{self, Notebook, State};
-use crate::theme;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use hyprdots_common::{paths, theme};
 use serde_json::{Map, Value};
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -76,19 +76,6 @@ pub fn ready_path() -> PathBuf {
     runtime_dir().join("hyprdots-notes.ready")
 }
 
-fn theme_path() -> PathBuf {
-    notebook::home().join(".config/hypr/tray/theme.css")
-}
-
-fn gtk4_css_path() -> PathBuf {
-    let config = std::env::var_os("XDG_CONFIG_HOME").filter(|c| !c.is_empty()).map(PathBuf::from);
-    config.unwrap_or_else(|| notebook::home().join(".config")).join("gtk-4.0/gtk.css")
-}
-
-fn touch_mode() -> bool {
-    notebook::home().join(".local/state/hyprdots/touch-mode").exists()
-}
-
 /// As Python's bool() reads a JSON value, since notes.py wrote these.
 fn truthy(value: Option<&Value>) -> bool {
     match value {
@@ -124,6 +111,9 @@ fn notify(title: &str, body: &str) {
 }
 
 /// One note: its file, its own text (with its own undo), and what is on disk for it.
+/// A signal and what it does
+type SignalAction = (i32, fn(&Rc<Notes>));
+
 struct Tab {
     path: PathBuf,
     saved: RefCell<String>,
@@ -199,10 +189,14 @@ fn build(app: &gtk::Application) {
 
     // follows a theme override switch while open (livetheme.py): added first, as follow() runs first there
     let live = gtk::CssProvider::new();
-    live.load_from_string(&theme::live_block(fs::read_to_string(gtk4_css_path()).ok().as_deref()));
+    live.load_from_string(&theme::live_block(fs::read_to_string(paths::gtk4_css()).ok().as_deref()));
     gtk::style_context_add_provider_for_display(&display, &live, gtk::STYLE_PROVIDER_PRIORITY_USER);
 
-    let win = gtk::ApplicationWindow::builder().application(app).title("Notes").css_classes(["notes", theme::LIVE_CLASS]).build();
+    let win = gtk::ApplicationWindow::builder()
+        .application(app)
+        .title("Notes")
+        .css_classes(["notes", theme::LIVE_CLASS])
+        .build();
     win.init_layer_shell();
     win.set_namespace(Some("hyprdots-notes"));
     win.set_layer(Layer::Overlay);
@@ -257,7 +251,9 @@ fn build(app: &gtk::Application) {
         .top_margin(6)
         .bottom_margin(12)
         .build();
-    panel.append(&gtk::ScrolledWindow::builder().child(&text).hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build());
+    panel.append(
+        &gtk::ScrolledWindow::builder().child(&text).hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build(),
+    );
     let status = gtk::Label::builder()
         .xalign(0.0)
         .css_classes(["dim"])
@@ -308,12 +304,14 @@ fn build(app: &gtk::Application) {
     keys.connect_key_pressed(move |_, keyval, _code, state| glib::Propagation::from(m.key(keyval, state)));
     win.add_controller(keys);
 
-    me.watch(gio::File::for_path(theme_path()).monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE), |me| {
-        me.load_theme()
-    });
-    me.watch(gio::File::for_path(gtk4_css_path()).monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE), |me| {
-        me.live_theme_soon()
-    });
+    me.watch(
+        gio::File::for_path(paths::theme_css()).monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE),
+        |me| me.load_theme(),
+    );
+    me.watch(
+        gio::File::for_path(paths::gtk4_css()).monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE),
+        |me| me.live_theme_soon(),
+    );
     me.load_theme();
     me.zoom(None);
 
@@ -336,10 +334,12 @@ fn build(app: &gtk::Application) {
     me.select(&current);
 
     let dir = me.book.dir.clone();
-    me.watch(gio::File::for_path(dir).monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE), |me| {
-        me.outside_change_soon()
-    });
-    let actions: [(i32, fn(&Rc<Notes>)); 3] = [(SIGUSR1, Notes::toggle), (SIGUSR2, Notes::click_away), (SIGTERM, Notes::quit_saving)];
+    me.watch(
+        gio::File::for_path(dir).monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE),
+        |me| me.outside_change_soon(),
+    );
+    let actions: [SignalAction; 3] =
+        [(SIGUSR1, Notes::toggle), (SIGUSR2, Notes::click_away), (SIGTERM, Notes::quit_saving)];
     for (number, action) in actions {
         let me = me.clone();
         glib_unix::unix_signal_add_local(number, move || {
@@ -363,13 +363,13 @@ impl Notes {
     }
 
     fn load_theme(self: &Rc<Self>) {
-        let theme_text = fs::read_to_string(theme_path()).ok();
+        let theme_text = fs::read_to_string(paths::theme_css()).ok();
         let colours = theme::colours(theme_text.as_deref());
         let solid = rgba(theme::get(&colours, "tray_bg")).with_alpha(1.0); // solid, so notes read well over anything
         let mut names: Vec<_> = colours.iter().filter(|(k, _)| k != "tray_solid").cloned().collect();
         names.push(("tray_solid".into(), solid.to_string()));
         self.theme_css.load_from_string(&theme::variables_css(&names, theme_text.as_deref()));
-        self.touch_css.load_from_string(if touch_mode() { TOUCH_CSS } else { "" });
+        self.touch_css.load_from_string(if paths::touch_mode() { TOUCH_CSS } else { "" });
         self.make_tags(&colours);
         for tab in self.tabs.borrow().clone() {
             self.format(&tab);
@@ -389,7 +389,7 @@ impl Notes {
                 gtk::style_context_remove_provider_for_display(&display, &old);
             }
             let provider = gtk::CssProvider::new();
-            provider.load_from_string(&theme::live_block(fs::read_to_string(gtk4_css_path()).ok().as_deref()));
+            provider.load_from_string(&theme::live_block(fs::read_to_string(paths::gtk4_css()).ok().as_deref()));
             gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_USER);
             *me.live_css.borrow_mut() = Some(provider);
         })));
@@ -409,11 +409,11 @@ impl Notes {
         let t = tag("h1");
         t.set_property("weight", bold);
         t.set_property("scale", 1.6f64);
-        t.set_property("foreground-rgba", &accent);
+        t.set_property("foreground-rgba", accent);
         let t = tag("h2");
         t.set_property("weight", bold);
         t.set_property("scale", 1.35f64);
-        t.set_property("foreground-rgba", &accent);
+        t.set_property("foreground-rgba", accent);
         let t = tag("h3");
         t.set_property("weight", bold);
         t.set_property("scale", 1.15f64);
@@ -421,29 +421,29 @@ impl Notes {
         tag("italic").set_property("style", pango::Style::Italic);
         let t = tag("strike");
         t.set_property("strikethrough", true);
-        t.set_property("foreground-rgba", &muted);
+        t.set_property("foreground-rgba", muted);
         let t = tag("code");
         t.set_property("family", "monospace");
-        t.set_property("background-rgba", &card);
+        t.set_property("background-rgba", card);
         let t = tag("fence");
         t.set_property("family", "monospace");
-        t.set_property("paragraph-background-rgba", &card);
+        t.set_property("paragraph-background-rgba", card);
         let t = tag("quote");
         t.set_property("style", pango::Style::Italic);
-        t.set_property("foreground-rgba", &muted);
+        t.set_property("foreground-rgba", muted);
         t.set_property("left-margin", 24i32);
-        tag("rule").set_property("foreground-rgba", &muted);
+        tag("rule").set_property("foreground-rgba", muted);
         let t = tag("bullet");
-        t.set_property("foreground-rgba", &accent);
+        t.set_property("foreground-rgba", accent);
         t.set_property("weight", bold);
         let t = tag("box");
-        t.set_property("foreground-rgba", &accent);
+        t.set_property("foreground-rgba", accent);
         t.set_property("family", "monospace");
         let t = tag("done");
         t.set_property("strikethrough", true);
-        t.set_property("foreground-rgba", &muted);
+        t.set_property("foreground-rgba", muted);
         let t = tag("link");
-        t.set_property("foreground-rgba", &accent);
+        t.set_property("foreground-rgba", accent);
         t.set_property("underline", pango::Underline::Single);
     }
 
@@ -460,7 +460,9 @@ impl Notes {
         let monitors = display.monitors();
         let mut chosen: Option<gdk::Monitor> = None;
         for i in 0..monitors.n_items() {
-            let Some(monitor) = monitors.item(i).and_downcast::<gdk::Monitor>() else { continue };
+            let Some(monitor) = monitors.item(i).and_downcast::<gdk::Monitor>() else {
+                continue;
+            };
             if monitor.connector().map(|c| c.to_string()) == name || chosen.is_none() {
                 chosen = Some(monitor);
             }
@@ -473,7 +475,7 @@ impl Notes {
                 360.max((g.height() as f64 * HEIGHT) as i32),
             );
         }
-        self.touch_css.load_from_string(if touch_mode() { TOUCH_CSS } else { "" });
+        self.touch_css.load_from_string(if paths::touch_mode() { TOUCH_CSS } else { "" });
         self.win.set_keyboard_mode(KeyboardMode::Exclusive);
         self.win.set_visible(true);
         self.win.present();
@@ -615,7 +617,9 @@ impl Notes {
     fn close_tab(self: &Rc<Self>, tab: &Rc<Tab>) {
         tab.stop_timers();
         self.save(tab); // so what goes to the bin is all of it
-        let Some(at) = self.tabs.borrow().iter().position(|t| Rc::ptr_eq(t, tab)) else { return };
+        let Some(at) = self.tabs.borrow().iter().position(|t| Rc::ptr_eq(t, tab)) else {
+            return;
+        };
         self.tabs.borrow_mut().remove(at);
         self.strip.remove(&tab.widget);
         self.book.close(&tab.path);
@@ -642,8 +646,12 @@ impl Notes {
     fn step(self: &Rc<Self>, by: i64) {
         let next = {
             let tabs = self.tabs.borrow();
-            let Some(current) = self.current() else { return };
-            let Some(at) = tabs.iter().position(|t| Rc::ptr_eq(t, &current)) else { return };
+            let Some(current) = self.current() else {
+                return;
+            };
+            let Some(at) = tabs.iter().position(|t| Rc::ptr_eq(t, &current)) else {
+                return;
+            };
             tabs[(at as i64 + by).rem_euclid(tabs.len() as i64) as usize].clone()
         };
         self.select(&next);
@@ -785,7 +793,9 @@ impl Notes {
         let current = self.current().map(|t| t.name()).unwrap_or_default();
         let mut state = self.state.borrow_mut();
         let cursors: Map<String, Value> = match state.get("cursors") {
-            Some(Value::Object(c)) => c.iter().filter(|(k, _)| names.contains(k)).map(|(k, v)| (k.clone(), v.clone())).collect(),
+            Some(Value::Object(c)) => {
+                c.iter().filter(|(k, _)| names.contains(k)).map(|(k, v)| (k.clone(), v.clone())).collect()
+            }
             _ => Map::new(),
         };
         state.insert("tabs".into(), Value::from(names));
@@ -831,7 +841,9 @@ impl Notes {
     }
 
     fn enter(&self) -> bool {
-        let Some(tab) = self.current() else { return false };
+        let Some(tab) = self.current() else {
+            return false;
+        };
         let buffer = &tab.buffer;
         if !buffer.iter_at_mark(&buffer.get_insert()).ends_line() {
             return false;
@@ -868,7 +880,7 @@ impl Notes {
     fn zoom(&self, by: Option<f64>) {
         let size = self.state.borrow().get("zoom").and_then(Value::as_f64).unwrap_or(1.0);
         let size = match by {
-            Some(b) if b == 0.0 => 1.0,
+            Some(0.0) => 1.0,
             Some(b) => (size + b).clamp(0.7, 2.5),
             None => size,
         };
