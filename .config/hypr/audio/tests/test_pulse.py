@@ -42,6 +42,16 @@ class Devices(unittest.TestCase):
         self.assertEqual(pulse.parse_devices("nope"), [])
         self.assertEqual(pulse.parse_devices('{"a": 1}'), [])
 
+    def test_an_equaliser_knows_its_device_and_channels(self):
+        text = json.dumps([{"name": "hyprdots_eq_12345678", "channel_map": "mono",
+                            "properties": {"filter.smart.target": '{ "node.name": "%s" }' % GAME}},
+                           {"name": "x", "properties": {"filter.smart.target": '{ node.name = "spa" }'}},
+                           {"name": GAME, "channel_map": "front-left,front-right", "properties": {}}])
+        eq, loose, game = pulse.parse_devices(text)
+        self.assertEqual((eq["behind"], eq["channels"]), (GAME, 1))
+        self.assertEqual(loose["behind"], "spa")
+        self.assertEqual((game["behind"], game["channels"]), (None, 2))
+
 
 class Streams(unittest.TestCase):
     def test_apps_playing(self):

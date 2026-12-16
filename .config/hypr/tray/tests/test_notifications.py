@@ -38,6 +38,25 @@ class Parsing(unittest.TestCase):
         self.assertEqual(got["image"][:4], (1, 1, 3, False))
         self.assertEqual(got["image"][4].get_data(), bytes([1, 2, 3]))
 
+    def test_actions_and_desktop_entry(self):
+        got = notifications.parse_notify(notify(
+            actions=["default", "Open", "reply", "Reply", "view", "View"],
+            hints={"desktop-entry": GLib.Variant("s", "org.mozilla.firefox.desktop")},
+        ))
+        self.assertEqual(got["actions"], [("reply", "Reply"), ("view", "View")])
+        self.assertEqual(got["desktop_entry"], "org.mozilla.firefox.desktop")
+
+
+class WindowMatch(unittest.TestCase):
+    def test_matches_desktop_entry_then_app(self):
+        clients = [
+            {"address": "0x1", "class": "kitty", "initialClass": "kitty", "title": "bash"},
+            {"address": "0x2", "class": "firefox", "initialClass": "firefox", "title": "Mozilla Firefox"},
+        ]
+        self.assertEqual(notifications.find_window_address(clients, "Firefox", "firefox.desktop"), "0x2")
+        self.assertEqual(notifications.find_window_address(clients, "kitty", ""), "0x1")
+        self.assertIsNone(notifications.find_window_address(clients, "discord", ""))
+
 
 class Ago(unittest.TestCase):
     def test_time_ago(self):

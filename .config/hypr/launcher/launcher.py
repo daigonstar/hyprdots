@@ -56,8 +56,8 @@ KEYS = {"categories": [("Enter", "open"), ("\u2190\u2192\u2191\u2193", "move"), 
         "carousel": [("\u2190\u2192", "flip"), ("Enter", "open"), ("Esc", "close")],
         "terminal": [("[ENTER]", "run"), ("[\u2191\u2193]", "select"), ("[ESC]", "exit")],
         "bubbles": [("\u2190\u2192\u2191\u2193", "drift"), ("Enter", "open"), ("Esc", "close")]}
-PLACEHOLDER = {"categories": "Search apps, work out a sum, > run a command, ? search the web",
-               "spotlight": "Search, 12*7, > command, ? web", "grid": "Search the library", "compact": "open\u2026", "dock": "Search",
+PLACEHOLDER = {"categories": "Search apps, work out a sum, > run a command, ? search the web, ! ask Hearthling",
+               "spotlight": "Search, 12*7, > command, ? web, ! ask", "grid": "Search the library", "compact": "open\u2026", "dock": "Search",
                "orbit": "Search\u2026", "carousel": "Search", "terminal": "", "bubbles": "Pop a bubble\u2026"}
 
 LOOK = {"size": 100, "icon_size": 100, "transparency": 0, "dim": 35, "rounding": 22, "outline": True, "hints": True}
@@ -866,7 +866,7 @@ def run(r, opts) -> None:
     elif r.kind == "command":
         shell = os.environ.get("SHELL", "/bin/sh")
         spawn([*str(opts["terminal"]).split(), "-e", shell, "-c", f'{r.value}; exec "{shell}"'])
-    elif r.kind == "power":
+    elif r.kind in ("power", "ask"):
         spawn([os.path.expanduser(part) for part in r.extra["cmd"]])
 
 

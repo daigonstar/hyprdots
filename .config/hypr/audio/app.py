@@ -34,6 +34,8 @@ class Sound(Gtk.Application):
     def __init__(self):
         super().__init__(application_id="com.hyprdots.audio", flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.memory = headset.load()
+        self.memory["eq"] = filters.eq_memory(self.memory.get("eq") or {})
+        self.eq_synced = False
         self.state = None
         self.headset = []
         self.reading = self.dirty = False
@@ -130,15 +132,17 @@ class Sound(Gtk.Application):
 
         def job():
             state = pulse.snapshot()
-            state.update(eq_on=filters.running(filters.EQ_UNIT), mic_on=filters.running(filters.MIC_UNIT),
+            state.update(mic_on=filters.running(filters.MIC_UNIT),
                          can_clean=filters.can_clean_mic())
             return state
         ui.background(job, self._show)
 
     def _show(self, state):
         self.reading = False
-        eq, mic = self.memory.get("eq", {}), self.memory.get("mic", {})
-        state["output"] = pulse.current(state["default_sink"], filters.EQ_NODE, state["eq_on"], eq.get("target"))
+        mic = self.memory.get("mic", {})
+        if not self.eq_synced:
+            self._sync_equalisers(state)
+        state["output"] = state["default_sink"]
         state["input"] = pulse.current(state["default_source"], filters.MIC_NODE, state["mic_on"], mic.get("source"))
         state["hearing"] = self.loopback.running()
         product = self.headset[0]["product"] if self.headset else ""
@@ -151,6 +155,19 @@ class Sound(Gtk.Application):
             self.dirty = False
             self.refresh_soon()
         return False
+
+    def _sync_equalisers(self, state):
+        """Once a start: the running equalisers made to match the saved ones. Coming from the old single equaliser,
+        its output is made the default again, since that one stood in for it."""
+        self.eq_synced = True
+        old = (self.memory.get("eq", {}).get("devices") or {})
+        if state["default_sink"] == filters.EQ_NODE and len(old) == 1:
+            device = next(iter(old))
+            state["default_sink"] = device
+            ui.background(lambda: pulse.set_default("sink", device))
+        wanted = filters.eq_wanted(self.memory["eq"], state["sinks"])
+        self.save()
+        self.act(lambda: filters.eq_apply(wanted))
 
     def read_headset(self):
         ui.background(headset.read, self._show_headset)
@@ -194,25 +211,16 @@ class Sound(Gtk.Application):
 
     def describe(self, name, kind="sink"):
         """A device's name as people know it."""
-        if name == filters.EQ_NODE:
-            return "Equaliser"
         if name == filters.MIC_NODE:
             return "Clean microphone"
         devices = (self.state or {}).get("sinks" if kind == "sink" else "sources", [])
         return next((d["description"] for d in devices if d["name"] == name), name or "None")
 
     def choose(self, kind, name):
-        """Makes an output or input the one in use. With the equaliser or clean microphone on, that filter moves to
-        it instead, so it stays in front of what you use."""
+        """Makes an output or input the one in use. Each output's equaliser goes with it by itself; with the clean
+        microphone on, that filter moves to the new input instead, so it stays in front of what you use."""
         state = self.state or {}
-        if kind == "sink" and state.get("eq_on"):
-            gains = self.memory.setdefault("eq", {}).get("gains", filters.PRESETS["Flat"])
-            self.memory["eq"]["target"] = name
-            self.save()
-            self.act(lambda: filters.eq_on(gains, name, "Equaliser"),
-                     lambda ok: self.say(f"Equaliser now plays into {self.describe(name)}." if ok else
-                                         "The equaliser did not move."))
-        elif kind == "source" and state.get("mic_on"):
+        if kind == "source" and state.get("mic_on"):
             mic = self.memory.setdefault("mic", {})
             mic["source"] = name
             self.save()
@@ -226,32 +234,17 @@ class Sound(Gtk.Application):
         if kind == "source" and self.loopback.running():
             self.hear_yourself(True, source=name)
 
-    def equaliser(self, on):
+    def equaliser_changed(self, device):
+        """A device's EQ changed (a preset or a band): saved, and the running filter changed, or started if it is the
+        device's first."""
         state = self.state or {}
-        target = state.get("output")
-        eq = self.memory.setdefault("eq", {})
-        gains = filters.clamp(eq.get("gains", filters.PRESETS["Flat"]))
-        if on:
-            if not target or target == filters.EQ_NODE:
-                self.say("There is no output to put the equaliser in front of.")
-                return
-            eq.update(on=True, target=target)
-            self.save()
-            self.say("Starting the equaliser…")
-            self.act(lambda: filters.eq_on(gains, target, "Equaliser"),
-                     lambda ok: self.say("Equaliser on." if ok else
-                                         f"The equaliser did not start. See: journalctl --user -u {filters.EQ_UNIT}"))
-        else:
-            eq["on"] = False
-            self.save()
-            self.act(lambda: filters.eq_off(eq.get("target") or target), lambda _r: self.say("Equaliser off."))
-
-    def equaliser_changed(self):
+        wanted = filters.eq_wanted(self.memory["eq"], state.get("sinks", []))
         self.save()
-        state, eq = self.state or {}, self.memory.get("eq", {})
-        if state.get("eq_on") and eq.get("target"):
-            gains, target = list(eq["gains"]), eq["target"]
-            ui.background(lambda: filters.eq_change(gains, target, "Equaliser"))
+        flat = filters.is_flat(filters.eq_gains(self.memory["eq"], device))
+        self.act(lambda: filters.eq_apply(wanted, device),
+                 lambda ok: ok or self.say(f"The equaliser did not start. See: journalctl --user -u {filters.EQ_UNIT}"))
+        if not flat:
+            self.say(f"Equaliser on {self.describe(device)}.")
 
     def clean_mic(self, on):
         state = self.state or {}

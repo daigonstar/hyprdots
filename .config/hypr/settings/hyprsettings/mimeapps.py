@@ -131,13 +131,34 @@ def default_for(mime: str, apps: dict[str, dict]) -> str | None:
     return None
 
 
+def handles(app: dict, mime: str) -> bool:
+    """True if the app lists this type, directly or with a wildcard such as image/*."""
+    return mime in app["mimes"] or f"{mime.split('/')[0]}/*" in app["mimes"]
+
+
 def candidates(mimes: list[str], apps: dict[str, dict]) -> list[tuple[str, str]]:
     """Apps that can open the first type, then those that can open only the others. [(id, name)]"""
-    first = [(i, a["name"]) for i, a in apps.items() if mimes[0] in a["mimes"] and not a["hidden"]]
+    first = [(i, a["name"]) for i, a in apps.items() if handles(a, mimes[0]) and not a["hidden"]]
     rest = [(i, a["name"]) for i, a in apps.items()
-            if mimes[0] not in a["mimes"] and not a["hidden"] and any(m in a["mimes"] for m in mimes[1:])]
+            if not handles(a, mimes[0]) and not a["hidden"] and any(handles(a, m) for m in mimes[1:])]
     key = lambda x: x[1].lower()
     return sorted(first, key=key) + sorted(rest, key=key)
+
+
+def choices(mimes: list[str], apps: dict[str, dict], current: str | None) -> tuple[list[str | None], list[str], int]:
+    """What a chooser offers: (ids, names, index of the current app). The current app is always in the list, even
+    when it is hidden from menus or does not list these types itself; None stands for "Nothing chosen"."""
+    options = candidates(mimes, apps)
+    ids: list[str | None] = [i for i, _ in options]
+    names = [n for _, n in options]
+    if current is None:
+        ids.insert(0, None)
+        names.insert(0, "Nothing chosen")
+    elif current not in ids:
+        app = apps.get(current, {})
+        ids.insert(0, current)
+        names.insert(0, app.get("name", current) + (" (hidden)" if app.get("hidden") else ""))
+    return ids, names, ids.index(current)
 
 
 def category_state(mimes: list[str], apps: dict[str, dict]) -> tuple[str | None, bool]:

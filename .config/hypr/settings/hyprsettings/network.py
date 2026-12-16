@@ -20,11 +20,14 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import time
 from pathlib import Path
 
-HELPER = Path(__file__).resolve().parent / "net_helper.py"
+# The root-owned copy install/power.sh puts in place. Never the one in your home folder: anything running as you can
+# change that, and pkexec would then run the changed file as root once you typed your password.
+HELPER = Path("/usr/local/lib/hyprdots/net_helper.py")
+HELPER_MISSING = ("The root helper is not installed yet (it is copied out of your home folder so only root can change "
+                  "it). Run: sudo bash \"$(readlink -f ~/.config/hypr)/../../install/power.sh\"")
 NETWORKD_DIR = Path("/etc/systemd/network")
 NETCTL_DIR = Path("/etc/netctl")
 DHCPCD_CONF = Path("/etc/dhcpcd.conf")
@@ -63,7 +66,10 @@ def privileged(*args: str, input: str | None = None) -> tuple[bool, str]:
     """Runs net_helper.py as root. pkexec asks for the password (and remembers it for a few minutes)."""
     if not shutil.which("pkexec"):
         return False, "pkexec (polkit) is needed to change system network files."
-    p = run(["pkexec", sys.executable, str(HELPER), *args], input=input, timeout=120)
+    if not HELPER.is_file():
+        return False, HELPER_MISSING
+    # -I: no PYTHONPATH, user site or script folder on the path, so nothing of yours is imported as root
+    p = run(["pkexec", "/usr/bin/python3", "-I", str(HELPER), *args], input=input, timeout=120)
     if p.returncode in (126, 127) and not p.stdout:
         return False, "Not changed: the password prompt was cancelled."
     return p.returncode == 0, (p.stdout.strip() or _err(p, "the helper failed"))

@@ -230,12 +230,16 @@ main() {
 
   install_new_packages
   [[ "${SKIP_PACKAGES:-0}" == "1" ]] || bash "$repo_root/install/surface.sh" || true
+  # The config is Lua: an older Hyprland would start with none of it. Says so; the update itself carries on.
+  [[ -f "$repo_root/install/check-hyprland.sh" ]] && { bash "$repo_root/install/check-hyprland.sh" || true; }
   # Notes in Rust, rebuilt only when its source changed, before the services restart; notes.py stands in if it fails
   [[ -f "$repo_root/.config/hypr/notes/build.sh" ]] && { bash "$repo_root/.config/hypr/notes/build.sh" || true; }
   # The emoji picker in Rust, the same way; rofimoji stands in if it fails
   [[ -f "$repo_root/.config/hypr/emoji/build.sh" ]] && { bash "$repo_root/.config/hypr/emoji/build.sh" || true; }
   # The Updates window in Rust, the same way; the update icon opens a terminal if it fails
   [[ -f "$repo_root/.config/hypr/updates/build.sh" ]] && { bash "$repo_root/.config/hypr/updates/build.sh" || true; }
+  # The clipboard history window in Rust, the same way; a rofi list stands in if it fails
+  [[ -f "$repo_root/.config/hypr/clipboard/build.sh" ]] && { bash "$repo_root/.config/hypr/clipboard/build.sh" || true; }
   apply_symlinks
   install_missing_gpu_drivers
   update_power_service
@@ -249,7 +253,9 @@ main() {
 # The CPU, graphics card and RAM limits service runs a root-owned copy, so a newer one needs sudo to go in
 update_power_service() {
   [[ "${SKIP_PACKAGES:-0}" == "1" ]] && return 0
-  cmp -s "$repo_root/install/power/powerd.py" /usr/local/lib/hyprdots/powerd.py && return 0
+  cmp -s "$repo_root/install/power/powerd.py" /usr/local/lib/hyprdots/powerd.py &&
+    cmp -s "$repo_root/.config/hypr/settings/hyprsettings/computer_helper.py" /usr/local/lib/hyprdots/computer_helper.py &&
+    cmp -s "$repo_root/.config/hypr/settings/hyprsettings/net_helper.py" /usr/local/lib/hyprdots/net_helper.py && return 0
   if [[ -t 0 ]]; then
     sudo bash "$repo_root/install/power.sh" || echo "Could not update the power service: run sudo $repo_root/install/power.sh" >&2
   else
@@ -381,6 +387,16 @@ apply_symlinks() {
 
   # Keep Thunar's "Open Terminal Here" working (stand-in helper in ~/.local/bin, keeps your chosen terminal)
   [[ -x "$DOTFILES_DIR/hypr/scripts/exo-terminal.sh" ]] && "$DOTFILES_DIR/hypr/scripts/exo-terminal.sh" || true
+
+  # Keep ArtCraft duplicate desktop entry watcher linked and active
+  if [[ -f "$DOTFILES_DIR/hypr/scripts/artcraft-dedup-desktop.py" && -f "$DOTFILES_DIR/systemd/user/artcraft-dedup-desktop.path" ]]; then
+    chmod +x "$DOTFILES_DIR/hypr/scripts/artcraft-dedup-desktop.py" || true
+    mkdir -p "$HOME/.config/systemd/user"
+    ln -sfn "$DOTFILES_DIR/systemd/user/artcraft-dedup-desktop.service" "$HOME/.config/systemd/user/artcraft-dedup-desktop.service" || true
+    ln -sfn "$DOTFILES_DIR/systemd/user/artcraft-dedup-desktop.path" "$HOME/.config/systemd/user/artcraft-dedup-desktop.path" || true
+    systemctl --user daemon-reload 2>/dev/null || true
+    systemctl --user enable --now artcraft-dedup-desktop.path 2>/dev/null || true
+  fi
 
   echo "Symlink and dotfile tasks complete."
 }

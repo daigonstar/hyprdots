@@ -3,4 +3,5 @@ Description=Remove Steam-generated game shortcuts from application launcher
 
 [Service]
 Type=oneshot
-ExecStart=%h/hyprdots/bash/remove-steam-shortcuts.sh
+# The repo is wherever ~/.config/hypr links to ($$ is a plain $ to systemd)
+ExecStart=/bin/sh -c 'exec "$$(readlink -f %h/.config/hypr)/../../bash/remove-steam-shortcuts.sh"'

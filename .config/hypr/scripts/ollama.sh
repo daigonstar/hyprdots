@@ -7,7 +7,7 @@ if ! command -v ollama >/dev/null 2>&1; then
   exit 1
 fi
 
-if ! pgrep -f "ollama serve" > /dev/null; then
+if ! pgrep -x ollama > /dev/null; then
   echo "Starting Ollama server..."
   ollama serve > /dev/null 2>&1 &
   echo "Ollama server started in background."

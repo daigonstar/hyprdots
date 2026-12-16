@@ -13,7 +13,6 @@ mod check;
 mod progress;
 mod review;
 mod schedule;
-mod theme;
 
 use gtk::glib;
 

@@ -78,6 +78,18 @@ impl Check {
     pub fn count(&self, source: Source) -> usize {
         self.updates.iter().filter(|u| u.source == source).count()
     }
+
+    /// The line under the title. Only "Up to date" when every source answered: a failed one may have updates waiting.
+    pub fn summary(&self) -> String {
+        match (self.updates.len(), self.errors.is_empty()) {
+            (0, true) => "Up to date".into(),
+            (0, false) => "Could not check everything".into(),
+            (1, true) => "1 update".into(),
+            (n, true) => format!("{n} updates"),
+            (1, false) => "1 update, could not check everything".into(),
+            (n, false) => format!("{n} updates, could not check everything"),
+        }
+    }
 }
 
 /// Runs the three checks. Blocks for as long as they take (checkupdates syncs a copy of the databases).
@@ -219,6 +231,15 @@ mod tests {
         assert_eq!((got[0].name.as_str(), got[0].old.as_str(), got[0].new.as_str()), ("Firefox", "134.0", "135.0"));
         assert_eq!((got[1].old.as_str(), got[1].new.as_str()), ("24.08", "24.08"));
         assert!(!got[1].needs_restart(), "a Flatpak runtime called mesa is not the system's");
+    }
+
+    #[test]
+    fn a_failed_check_is_not_up_to_date() {
+        assert_eq!(Check::default().summary(), "Up to date");
+        let failed = Check { errors: vec!["Official packages: failed".into()], ..Check::default() };
+        assert_eq!(failed.summary(), "Could not check everything");
+        let updates = parse_arrows("a 1 -> 2\nb 1 -> 2\n", Source::Aur);
+        assert_eq!(Check { updates, ..failed }.summary(), "2 updates, could not check everything");
     }
 
     #[test]

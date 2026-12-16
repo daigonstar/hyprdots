@@ -29,28 +29,60 @@
 /* Floating notifications (override theme's var(--swaync-bg) usage) */
 .floating-notifications.background .notification-row .notification-background {
   background: @swaync-bg;
-  box-shadow: 0 0 8px 0 rgba(0, 0, 0, 0.6);
-  border: 1px solid @selected;
-  border-radius: 24px;
-  margin: 16px;
+  box-shadow: 0 6px 18px 0 rgba(0, 0, 0, 0.55);
+  border: 1px solid alpha(@selected, 0.55);
+  border-radius: 16px;
+  margin: 10px 14px;
   padding: 0;
+  transition: 180ms ease;
 }
 
 .floating-notifications.background .notification-row .notification-background .notification {
   background: @swaync-bg-soft;
-  padding: 6px;
-  border-radius: 12px;
+  padding: 8px 10px;
+  border-radius: 14px;
+  transition: 180ms ease;
+}
+
+.floating-notifications.background .notification-row .notification-background .notification:hover {
+  background: @swaync-bg;
+}
+
+.floating-notifications.background .notification-row .notification-background .notification.critical {
+  border: 1px solid @urgent;
+}
+
+.floating-notifications.background .notification-row .notification-background .notification .notification-content {
+  margin: 10px 12px;
 }
 
 .floating-notifications.background .notification-row .notification-background .notification .notification-action {
-  background-color: @swaync-bg-soft;
-  border: 1px solid transparent;
-  margin: 6px;
+  background-color: @background-alt;
+  border: 1px solid alpha(@selected, 0.28);
+  border-radius: 10px;
+  padding: 6px 12px;
+  margin: 4px 6px 6px 6px;
+  transition: 150ms ease;
+}
+
+.floating-notifications.background .notification-row .notification-background .notification .notification-action:hover {
+  background-color: alpha(@selected, 0.28);
+  border: 1px solid @selected;
 }
 
 .floating-notifications.background .notification-row .notification-background .close-button {
   background-color: transparent;
   border: 1px solid transparent;
+  border-radius: 99px;
+  min-width: 24px;
+  min-height: 24px;
+  margin: 6px;
+  transition: 150ms ease;
+}
+
+.floating-notifications.background .notification-row .notification-background .close-button:hover {
+  background-color: alpha(@urgent, 0.25);
+  border: 1px solid alpha(@urgent, 0.6);
 }
 
 /* The quick tray (hypr/tray) draws the panel. swaync's stays open invisibly behind it, for clicking away and Escape. */

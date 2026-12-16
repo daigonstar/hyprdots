@@ -100,7 +100,9 @@ end
 
 -- Panels come from where they live
 hl.layer_rule({ name = "notes-drop", match = { namespace = "^hyprdots-notes$" }, animation = "slide top" })
+hl.layer_rule({ name = "spotify-slide", match = { namespace = "^hyprdots-spotify$" }, animation = "slide bottom" })
 hl.layer_rule({ name = "quick-tray-slide", match = { namespace = "^quick-tray$" }, animation = "slide right" })
+hl.layer_rule({ name = "swaync-toast-slide", match = { namespace = "^swaync-notification-window$" }, animation = "slide right" })
 hl.layer_rule({ name = "quick-tray-level", match = { namespace = "^quick-tray-osd$" }, animation = "slide bottom" })
 hl.layer_rule({ name = "quick-tray-overview", match = { namespace = "^quick-tray-overview$" }, animation = "fade" })
 hl.layer_rule({ name = "quick-tray-switcher", match = { namespace = "^quick-tray-switcher$" }, animation = "popin 95%" })

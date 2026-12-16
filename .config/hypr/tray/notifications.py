@@ -41,10 +41,16 @@ def parse_notify(body: GLib.Variant) -> dict:
             break
     urgency = hints.lookup_value("urgency", None)
     transient = hints.lookup_value("transient", None)
+    desktop_entry = hints.lookup_value("desktop-entry", GLib.VariantType("s"))
+    raw_actions = body.get_child_value(5).unpack()
+    actions = [(raw_actions[i], raw_actions[i + 1]) for i in range(0, len(raw_actions) - 1, 2)
+               if raw_actions[i] != "default" and raw_actions[i + 1]]
     return {"app": body.get_child_value(0).get_string(), "replaces": body.get_child_value(1).get_uint32(),
             "icon": image_path or body.get_child_value(2).get_string(), "image": image,
             "summary": plain_text(body.get_child_value(3).get_string()),
             "body": plain_text(body.get_child_value(4).get_string()),
+            "actions": actions,
+            "desktop_entry": desktop_entry.get_string() if desktop_entry is not None else "",
             "critical": urgency is not None and urgency.unpack() == 2,
             "transient": transient is not None and bool(transient.unpack()), "time": time.time()}
 
@@ -56,6 +62,19 @@ def time_ago(then: float, now: float | None = None) -> str:
     if minutes < 60:
         return f"{minutes}m"
     return f"{minutes // 60}h" if minutes < 1440 else f"{minutes // 1440}d"
+
+
+def find_window_address(clients: list[dict], app: str, desktop_entry: str = "") -> str | None:
+    """Return the Hyprland window address matching a notification's desktop entry or app name."""
+    needles = [n.removesuffix(".desktop").casefold() for n in (desktop_entry, app) if n]
+    if not needles:
+        return None
+    for exact in (True, False):
+        for client in clients:
+            fields = [str(client.get(k) or "").casefold() for k in ("class", "initialClass")]
+            if any((n == f if exact else n in f) for n in needles for f in fields if f):
+                return client.get("address")
+    return None
 
 
 class Watcher:

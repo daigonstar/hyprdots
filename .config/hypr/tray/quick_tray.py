@@ -47,6 +47,16 @@ SOUND_DIR = Path("/usr/share/sounds/freedesktop/stereo")
 SOUNDLESS_APPS = ("Screenshot", "Screen recording", "Colour picker")  # they have their own sound, or you just asked for them
 LOCK = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "quick-tray.lock"
 SCRIPTS = "~/.config/hypr/scripts"
+MODE_LABELS = {"normal": "Everyday", "gaming": "Gaming", "work": "Work", "focus": "Focus"}
+
+
+def desktop_mode():
+    """The desktop mode modes/modes.py last switched to"""
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "hyprdots" / "mode.json"
+    try:
+        return json.loads(state.read_text()).get("mode", "normal")
+    except (OSError, ValueError, AttributeError):
+        return "normal"
 EDGE = 10  # from the top and right of the screen; the panel's own 10px margin (room for its shadow) comes on top
 WIDTH = 400
 SAMPLE_SECONDS = 2
@@ -68,6 +78,7 @@ ICON = {
     "close": "\U000f0156", "clear": "\U000f00e2", "previous": "\U000f04ae", "play_pause": "\U000f040e", "next": "\U000f04ad",
     "music": "\U000f075a", "record": "\U000f044a", "colour": "\U000f03d8", "emoji": "\U000f01f5",
     "overview": "\U000f0570", "notes": "\U000f082e", "disks": "\U000f02ca", "sounds": "\U000f009e", "eject": "\U000f01ea",
+    "mode": "\U000f062e",
 }
 
 # Used until the settings app has written theme.css
@@ -116,13 +127,35 @@ scale slider { background: @tray_text; border-radius: 99px; min-width: 16px; min
 .stat-value { font-size: 19px; font-weight: 700; }
 .attention { color: @tray_attention; }
 .charging { color: @tray_accent; }
-.notes-head { background: @tray_card; border-radius: 14px; padding: 8px 10px; }
-.notes-head:hover, .note:hover { background: alpha(@tray_accent, 0.25); }
-.note { background: @tray_card; border-radius: 14px; padding: 8px 10px; }
+.notes-head {
+    background: @tray_card; border-radius: 14px; padding: 9px 12px;
+    border: 1px solid alpha(@tray_accent, 0.22);
+    transition: background-color 160ms ease, border-color 160ms ease;
+}
+.notes-head:hover { background: alpha(@tray_accent, 0.22); border-color: alpha(@tray_accent, 0.55); }
+.note {
+    background: @tray_card; border-radius: 14px; padding: 10px 12px;
+    border: 1px solid alpha(@tray_text, 0.08);
+    transition: background-color 160ms ease, border-color 160ms ease;
+}
+.note:hover { background: alpha(@tray_accent, 0.16); border-color: alpha(@tray_accent, 0.45); }
+.note.expanded { background: alpha(@tray_accent, 0.12); border-color: alpha(@tray_accent, 0.5); }
+.note-app { color: @tray_muted; font-size: 11px; font-weight: 700; }
 .note-title { font-size: 13px; font-weight: 700; }
+.note-body { color: alpha(@tray_text, 0.9); font-size: 12px; }
 .note.critical { border: 1px solid @tray_attention; }
-.note-action { background: alpha(@tray_accent, 0.35); border-radius: 8px; padding: 3px 10px; }
-.note-action:hover { background: @tray_accent; }
+.note-action {
+    background: alpha(@tray_accent, 0.22); border: 1px solid alpha(@tray_accent, 0.35);
+    border-radius: 10px; padding: 4px 12px; font-size: 12px; font-weight: 700;
+    transition: background-color 150ms ease, border-color 150ms ease;
+}
+.note-action:hover { background: @tray_accent; color: @tray_on_accent; border-color: @tray_accent; }
+.note-action.dismiss {
+    background: alpha(@tray_card, 0.85); border-color: alpha(@tray_text, 0.14); color: @tray_muted;
+}
+.note-action.dismiss:hover {
+    background: alpha(@tray_attention, 0.28); border-color: @tray_attention; color: @tray_text;
+}
 #osd, #switcher { background: @tray_bg; border: 1px solid @tray_accent; border-radius: 16px; margin: 10px; box-shadow: 0 0 10px 0 rgba(0, 0, 0, 0.6); }
 #osd { padding: 10px 16px; }
 #switcher { padding: 16px; }
@@ -492,6 +525,8 @@ class Tray(Gtk.Window):
         self.vpn = Tile(ICON["vpn"], "VPN", self.toggle_vpn, self.network_settings)
         self.dnd_tile = Tile(ICON["bell"], "Do not disturb", self.toggle_dnd)
         self.game = Tile(ICON["game"], "Game mode", self.toggle_game)
+        # Everyday, Gaming, Work, Focus: several settings in one click (modes/modes.py). Right click: back to Everyday
+        self.mode = Tile(ICON["mode"], "Desktop mode", self.next_mode, self.everyday_mode)
         self.awake = Tile(ICON["awake"], "Stay awake", self.toggle_awake)
         self.night = Tile(ICON["night"], "Night light", self.toggle_night)
         self.sounds = Tile(ICON["sounds"], "System sounds", self.toggle_sounds)
@@ -508,7 +543,7 @@ class Tray(Gtk.Window):
         tiles.set_column_spacing(8)
         tiles.set_row_spacing(8)
         tiles.set_can_focus(False)
-        for tile in (self.wifi, self.ethernet, self.bluetooth, self.vpn, self.dnd_tile, self.awake, self.game,
+        for tile in (self.wifi, self.ethernet, self.bluetooth, self.vpn, self.dnd_tile, self.awake, self.game, self.mode,
                      self.record, self.sounds, self.night, self.profile, self.airplane, self.touchpad, self.rotation):
             tiles.add(tile)
             tile.get_parent().set_can_focus(False)
@@ -533,7 +568,7 @@ class Tray(Gtk.Window):
         jobs = Gtk.Box(homogeneous=True)
         for icon, tip, command, delay in (
                 (ICON["screenshot"], "Screenshot a region", f"{SCRIPTS}/screenshot.sh region", 0.4),
-                (ICON["clipboard"], "Clipboard history", "clipvault list | rofi -dmenu -display-columns 2 | clipvault get | wl-copy", 0),
+                (ICON["clipboard"], "Clipboard history", "~/.config/hypr/clipboard/clipboard.sh", 0),
                 (ICON["wallpaper"], "Wallpaper picker", "~/.config/rofi/wallpaper/wallpaper.sh", 0),
                 (ICON["keybinds"], "Keybind cheatsheet", "~/.config/hypr/cheatsheet/cheatsheet.sh", 0),
                 (ICON["notes"], "Notes (Super+I)", "~/.config/hypr/notes/notes.sh", 0.2),
@@ -608,8 +643,13 @@ class Tray(Gtk.Window):
         self.notes_clear.set_valign(Gtk.Align.CENTER)
         head.pack_start(self.notes_clear, False, False, 0)
         panel.pack_start(head, False, False, 0)
-        self.notes_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        panel.pack_start(self.notes_box, False, False, 0)
+        self.notes_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.notes_revealer = Gtk.Revealer()
+        self.notes_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
+        self.notes_revealer.set_transition_duration(200)
+        self.notes_revealer.add(self.notes_box)
+        self.notes_revealer.connect("notify::child-revealed", lambda *_a: self.get_visible() and self._fit_to_screen())
+        panel.pack_start(self.notes_revealer, False, False, 0)
         return scroller
 
     def _apply_hardware(self):
@@ -717,6 +757,13 @@ class Tray(Gtk.Window):
         # The script turns animations off, or restores the desktop and restarts the bar and notifications
         self.launch(f"{SCRIPTS}/gamemode.sh")
 
+    def next_mode(self):
+        # The tray stays open, so you can click on to the mode you want
+        self.command("python3", str(HERE.parent / "modes/modes.py"), "next")
+
+    def everyday_mode(self):
+        self.command("python3", str(HERE.parent / "modes/modes.py"), "set", "normal")
+
     def toggle_awake(self):
         if self.inhibitor and self.inhibitor.poll() is None:
             self.inhibitor.terminate()
@@ -810,6 +857,7 @@ class Tray(Gtk.Window):
             if kind in ("vpn", "wireguard"):
                 s["vpns"].append((name.replace("\\:", ":"), rest == "yes"))
         s["game"] = (run("hyprctl", "getoption", "animations:enabled").split() + ["", "true"])[1] == "false"
+        s["mode"] = desktop_mode()
         s["record_present"] = bool(shutil.which("gpu-screen-recorder"))
         s["recording_since"] = recording_since()
         s["night_present"] = bool(shutil.which("hyprsunset"))
@@ -864,6 +912,7 @@ class Tray(Gtk.Window):
         active = [name for name, on in s["vpns"] if on]
         self.vpn.show_state(bool(active), active[0] if active else "Off")
         self.game.show_state(s["game"], "On" if s["game"] else "Off")
+        self.mode.show_state(s["mode"] != "normal", MODE_LABELS.get(s["mode"], "Everyday"))
         awake = bool(self.inhibitor and self.inhibitor.poll() is None)
         self.awake.show_state(awake, "Screen stays on" if awake else "Off")
         self.record.present(s["record_present"])
@@ -911,7 +960,7 @@ class Tray(Gtk.Window):
         return False
 
     def toggle_notes(self):
-        if self.notes:
+        if self.notes or self.swaync_count:
             self.notes_open = not self.notes_open
             self._draw_notes()
 
@@ -930,9 +979,26 @@ class Tray(Gtk.Window):
             "org.erikreider.swaync.cc", "/org/erikreider/swaync/cc", "org.erikreider.swaync.cc", "CloseNotification",
             GLib.Variant("(u)", (note_id,)), None, Gio.DBusCallFlags.NONE, 3000, None, None)
         self._note_closed(note_id)
-        if not self.notes:
+        if not self.notes and not self.swaync_count:
             self.notes_open = False
             self._draw_notes()
+
+    def invoke_latest_action(self, index: int):
+        Gio.bus_get_sync(Gio.BusType.SESSION, None).call(
+            "org.erikreider.swaync.cc", "/org/erikreider/swaync/cc", "org.erikreider.swaync.cc", "LatestInvokeAction",
+            GLib.Variant("(u)", (index,)), None, Gio.DBusCallFlags.NONE, 3000, None, None)
+        subprocess.Popen(["swaync-client", "-cp", "-sw"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def open_note_app(self, note: dict):
+        try:
+            clients = json.loads(run("hyprctl", "clients", "-j") or "[]")
+        except ValueError:
+            clients = []
+        address = notifications.find_window_address(clients, note.get("app", ""), note.get("desktop_entry", ""))
+        if address:
+            self.launch(f"hyprctl dispatch focuswindow address:{shlex.quote(address)}")
+        elif note.get("desktop_entry"):
+            self.launch(f"gtk-launch {shlex.quote(note['desktop_entry'])}")
 
     def _draw_notes(self):
         count = len(self.notes)
@@ -943,39 +1009,42 @@ class Tray(Gtk.Window):
         self.notes_latest.set_text(latest if not self.notes_open else "")
         self.notes_latest.set_visible(bool(latest) and not self.notes_open)
         self.notes_icon.set_text(ICON["bell_off"] if self.dnd else ICON["bell"])
-        self.notes_arrow.set_visible(bool(self.notes))
+        self.notes_arrow.set_visible(bool(self.notes) or total > 0)
         self.notes_arrow.set_angle(180 if self.notes_open else 0)
         self.notes_clear.set_visible(total > 0)
         for child in self.notes_box.get_children():
             self.notes_box.remove(child)
         self.note_times = []
         if self.notes_open:
-            for note in self.notes:
-                self.notes_box.pack_start(self._note_card(note), False, False, 0)
+            for index, note in enumerate(self.notes):
+                self.notes_box.pack_start(self._note_card(note, is_latest=(index == 0)), False, False, 0)
             if earlier:
                 self.notes_box.pack_start(label(f"And {earlier} from before the tray started", "dim"), False, False, 0)
             self.notes_box.show_all()
             for note, box in zip(self.notes, self.notes_box.get_children()):
                 box.short.set_visible(note["id"] not in self.notes_expanded and bool(note["body"]))
+        self.notes_revealer.set_reveal_child(self.notes_open)
         if self.get_visible():
             self._fit_to_screen()
 
-    def _note_card(self, note):
+    def _note_card(self, note, is_latest=False):
         expanded = note["id"] in self.notes_expanded
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         button = Gtk.Button()
         ctx = card.get_style_context()
         ctx.add_class("note")
+        if expanded:
+            ctx.add_class("expanded")
         if note["critical"]:
             ctx.add_class("critical")
         button.connect("clicked", lambda _b, i=note["id"]: self.toggle_note(i))
         hand_cursor(button)
-        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        top = Gtk.Box(spacing=8)
+        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        top = Gtk.Box(spacing=10)
         top.pack_start(self._note_picture(note), False, False, 0)
-        words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         source = Gtk.Box(spacing=6)
-        source.pack_start(label(note["app"] or "Notification", "dim", ellipsize=True), True, True, 0)
+        source.pack_start(label(note["app"] or "Notification", "note-app", ellipsize=True), True, True, 0)
         when = label(notifications.time_ago(note["time"]), "dim", 1.0)
         self.note_times.append((when, note["time"]))
         source.pack_start(when, False, False, 0)
@@ -989,7 +1058,7 @@ class Tray(Gtk.Window):
         top.pack_start(words, True, True, 0)
         inner.pack_start(top, False, False, 0)
         if note["body"] and expanded:
-            text = label(note["body"])
+            text = label(note["body"], "note-body")
             text.set_line_wrap(True)
             text.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
             text.set_max_width_chars(40)
@@ -997,12 +1066,26 @@ class Tray(Gtk.Window):
         button.add(inner)
         card.pack_start(button, False, False, 0)
         # Beside the card's button rather than in it: a GTK 3 button takes every click made inside it, so one in another
-        # would never fire. No buttons of the notification's own (Reply and so on): swaync only runs those for a popup
-        # still on screen, and opening its panel, which this tray does, closes every popup.
+        # would never fire. swaync only exposes LatestInvokeAction for the newest notification; older ones can still
+        # focus/launch their app or be dismissed.
         if expanded:
             row = Gtk.Box(spacing=6)
+            if is_latest:
+                for idx, (_key, action_label) in enumerate(note.get("actions", ())):
+                    btn = Gtk.Button(label=action_label)
+                    btn.get_style_context().add_class("note-action")
+                    btn.connect("clicked", lambda _b, i=idx: self.invoke_latest_action(i))
+                    hand_cursor(btn)
+                    row.pack_start(btn, False, False, 0)
+            if note.get("desktop_entry") or note.get("app"):
+                open_btn = Gtk.Button(label="Open")
+                open_btn.get_style_context().add_class("note-action")
+                open_btn.connect("clicked", lambda _b, n=note: self.open_note_app(n))
+                hand_cursor(open_btn)
+                row.pack_start(open_btn, False, False, 0)
             dismiss = Gtk.Button(label="Dismiss")
             dismiss.get_style_context().add_class("note-action")
+            dismiss.get_style_context().add_class("dismiss")
             dismiss.connect("clicked", lambda _b, i=note["id"]: self.dismiss_note(i))
             hand_cursor(dismiss)
             row.pack_end(dismiss, False, False, 0)

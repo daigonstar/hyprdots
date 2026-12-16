@@ -14,11 +14,14 @@ import re
 import shutil
 import socket
 import subprocess
-import sys
 import unicodedata
 from pathlib import Path
 
-HELPER = Path(__file__).resolve().parent / "computer_helper.py"
+# The root-owned copy install/power.sh puts in place. Never the one in your home folder: anything running as you can
+# change that, and pkexec would then run the changed file as root once you typed your password.
+HELPER = Path("/usr/local/lib/hyprdots/computer_helper.py")
+HELPER_MISSING = ("The root helper is not installed yet (it is copied out of your home folder so only root can change "
+                  "it). Run: sudo bash \"$(readlink -f ~/.config/hypr)/../../install/power.sh\"")
 ROOT = Path("/")  # tests point this at a folder of fake system files
 
 # What hostnamectl calls each kind of device, and what this page calls it
@@ -369,8 +372,11 @@ def helper(*args: str, timeout: float = 120) -> tuple[bool, str]:
     """Runs computer_helper.py as root. pkexec asks for your password (and remembers it for a few minutes)."""
     if not shutil.which("pkexec"):
         return False, "pkexec (polkit) is needed to change this."
+    if not HELPER.is_file():
+        return False, HELPER_MISSING
     try:
-        p = subprocess.run(["pkexec", sys.executable, str(HELPER), *args], capture_output=True, text=True, timeout=timeout)
+        # -I: no PYTHONPATH, user site or script folder on the path, so nothing of yours is imported as root
+        p = subprocess.run(["pkexec", "/usr/bin/python3", "-I", str(HELPER), *args], capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError) as e:
         return False, str(e)
     if p.returncode in (126, 127):

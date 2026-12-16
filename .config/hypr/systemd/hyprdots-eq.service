@@ -1,5 +1,5 @@
 [Unit]
-Description=Sound app: the equaliser in front of your output (a PipeWire filter)
+Description=Sound app: each output's own equaliser (PipeWire smart filters)
 After=pipewire.service wireplumber.service
 BindsTo=pipewire.service
 ConditionPathExists=%h/.local/state/hyprdots/eq.conf
