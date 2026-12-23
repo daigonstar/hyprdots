@@ -28,6 +28,9 @@ Superseded by `docs/INVENTORY.md`.
 
 ## 3. Decisions already made
 
+> **Superseded on 2026-11-12** (see `docs/decisions.md`): the full migration is shelved, and new Rust programs use
+> gtk4-rs + gtk4-layer-shell, not iced. The iced parts below are kept only as a record of the original plan.
+
 - GUI toolkit for portable apps: iced (user decision). Pin the exact version in the workspace. Upgrade deliberately.
 - Linux-only overlays: decide after the spike (section 8). Fallback is gtk4 + gtk4-layer-shell, which notes already uses.
 - Settings format stays `user_settings.toml`, so existing configs keep working.

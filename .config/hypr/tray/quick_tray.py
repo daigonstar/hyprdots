@@ -996,7 +996,8 @@ class Tray(Gtk.Window):
             clients = []
         address = notifications.find_window_address(clients, note.get("app", ""), note.get("desktop_entry", ""))
         if address:
-            self.launch(f"hyprctl dispatch focuswindow address:{shlex.quote(address)}")
+            focus = f'hl.dsp.focus({{ window = "address:{address}" }})'  # the Lua config takes no other form
+            self.launch(f"hyprctl dispatch {shlex.quote(focus)}")
         elif note.get("desktop_entry"):
             self.launch(f"gtk-launch {shlex.quote(note['desktop_entry'])}")
 

@@ -4,6 +4,7 @@
 """
 
 import atexit
+import contextlib
 import http.server
 import json
 import os
@@ -36,6 +37,7 @@ class ReadOnlyPolicy(unittest.TestCase):
         return a._is_read_only(list(argv))
 
     def test_plain_reads_are_read_only(self):
+        self.enterContext(contextlib.chdir(HOME))  # not this checkout: CI's has a git config that makes git ask
         for argv in (["ls", "-la"], ["cat", "/etc/hostname"], ["git", "status"], ["pacman", "-Q"],
                      ["tree"], ["xxd", "file"], ["rocm-smi"], ["rocm-smi", "--showtemp"],
                      ["awk", "{print $1}"], ["systemctl", "status", "x"]):
@@ -73,6 +75,7 @@ class AuditItem7(unittest.TestCase):
             self.assertFalse(self.ro(*argv), argv)
 
     def test_everyday_reads_still_run_without_asking(self):
+        self.enterContext(contextlib.chdir(HOME))  # not this checkout: CI's has a git config that makes git ask
         for command in ("systemctl status sshd", "systemctl -n 50 status x --no-pager", "systemctl --failed",
                         "systemctl show -p ActiveState x", "hyprctl -j clients", "docker ps", "git -C ~/x log --oneline -5",
                         "git log -p", "journalctl -b -p err -n 100 --no-pager", "dmesg -T",
