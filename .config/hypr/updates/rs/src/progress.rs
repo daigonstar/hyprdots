@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Stage {
+    Dots,
     Repo,
     Aur,
     Flatpak,
@@ -17,6 +18,7 @@ pub enum Stage {
 impl Stage {
     fn parse(name: &str) -> Option<Stage> {
         match name {
+            "dots" => Some(Stage::Dots),
             "repo" => Some(Stage::Repo),
             "aur" => Some(Stage::Aur),
             "flatpak" => Some(Stage::Flatpak),
@@ -26,6 +28,7 @@ impl Stage {
 
     pub fn name(self) -> &'static str {
         match self {
+            Stage::Dots => "dots",
             Stage::Repo => "repo",
             Stage::Aur => "aur",
             Stage::Flatpak => "flatpak",
@@ -36,6 +39,8 @@ impl Stage {
 /// How many updates each part has, which sets its share of the bar. AUR packages are built, so each counts for more.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Plan {
+    /// New hyprdots commits: update.sh runs first when there are any
+    pub dots: usize,
     pub repo: usize,
     pub aur: usize,
     pub flatpak: usize,
@@ -44,14 +49,17 @@ pub struct Plan {
 impl Plan {
     /// From what the check found. The official part also runs when its check failed (there may be updates it could not
     /// see) and before AUR updates (they are built against the system, which has to be up to date first). Flatpak apps
-    /// alone do not need it, or a password.
+    /// alone do not need it, or a password. The hyprdots part is set by the caller.
     pub fn new(official: usize, official_failed: bool, aur: usize, flatpak: usize) -> Plan {
         let repo = if official > 0 || official_failed || aur > 0 { official.max(1) } else { 0 };
-        Plan { repo, aur, flatpak }
+        Plan { dots: 0, repo, aur, flatpak }
     }
 
     pub fn stages(&self) -> Vec<Stage> {
         let mut s = Vec::new();
+        if self.dots > 0 {
+            s.push(Stage::Dots);
+        }
         if self.repo > 0 {
             s.push(Stage::Repo);
         }
@@ -66,6 +74,8 @@ impl Plan {
 
     fn weight(&self, stage: Stage) -> f64 {
         match stage {
+            // a git move and maybe a Rust rebuild or two, whatever the number of commits
+            Stage::Dots => 3.0,
             Stage::Repo => self.repo.max(1) as f64,
             Stage::Aur => 4.0 * self.aur.max(1) as f64,
             Stage::Flatpak => 1.5 * self.flatpak.max(1) as f64,
@@ -73,7 +83,10 @@ impl Plan {
     }
 }
 
-/// The update, as a bash script for the terminal. Nothing in it asks a question: pacman and paru take the default
+/// The update, as a bash script for the terminal. Hyprdots goes first, with update.sh (the hyprupdate alias): it can
+/// add packages the desktop now needs, and the package updates below then run on the new version. Branch main is only
+/// the fallback, as in check::dots_repo: update.sh follows the saved .update-branch when there is one, and passing a
+/// branch keeps it from asking which to follow. Nothing after it asks a question: pacman and paru take the default
 /// answer to each (--noconfirm; a conflict's default is No, so it stops rather than guesses), paru skips reviewing the
 /// build files, and flatpak says yes. The password comes from the window (askpass.rs). AUR packages are skipped if the
 /// official part failed: building against a half-updated system goes wrong. Flatpak apps update either way.
@@ -87,9 +100,16 @@ pub fn script(plan: &Plan) -> String {
         let name = stage.name();
         format!(
             "mark stage={name}; title '{title}'\n{command}\nrc=$?\nmark done={name}:$rc; echo\n\
-             [ $rc -ne 0 ] && failed=$rc\n"
+             rc_{name}=$rc; [ $rc -ne 0 ] && failed=$rc\n"
         )
     };
+    if plan.dots > 0 {
+        s += &part(
+            Stage::Dots,
+            "Hyprdots",
+            "bash \"$(readlink -f \"$HOME/.config/hypr\")/../../update.sh\" origin main",
+        );
+    }
     if plan.repo > 0 {
         s += &part(Stage::Repo, "Official packages", "sudo pacman -Syu --noconfirm");
     }
@@ -97,7 +117,7 @@ pub fn script(plan: &Plan) -> String {
         s += &part(
             Stage::Aur,
             "AUR packages",
-            "if [ $failed -eq 0 ]; then paru -Sua --noconfirm --skipreview --sudoloop; else echo 'Skipped: the official packages did not finish'; false; fi",
+            "if [ \"${rc_repo:-0}\" -eq 0 ]; then paru -Sua --noconfirm --skipreview --sudoloop; else echo 'Skipped: the official packages did not finish'; false; fi",
         );
     }
     if plan.flatpak > 0 {
@@ -117,6 +137,7 @@ static STEP: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\(\s*(\d+)/\s*(\d+)\)\s+(upgrading|installing|reinstalling|downgrading|removing)\s+(\S+)").unwrap()
 });
 static CHECKING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\(\s*\d+/\s*\d+\)\s+(checking|loading)\b").unwrap());
+static BUILDING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^Building (?:the )?(.+?) \(Rust\)").unwrap());
 static MAKING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^==> Making package: (\S+)").unwrap());
 static SOURCES: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^==> (Retrieving sources|Starting (prepare|pkgver|build)\(\))").unwrap());
@@ -238,6 +259,7 @@ impl Tracker {
             self.wrong_password = true;
         }
         match self.stage {
+            Some(Stage::Dots) => self.dots_line(text),
             Some(Stage::Repo) => self.repo_line(text),
             Some(Stage::Aur) => self.aur_line(text),
             Some(Stage::Flatpak) => self.flatpak_line(text),
@@ -251,6 +273,7 @@ impl Tracker {
                 self.stage = Some(stage);
                 self.part = 0.0;
                 self.status = match stage {
+                    Stage::Dots => "Updating hyprdots",
                     Stage::Repo => "Updating official packages",
                     Stage::Aur => "Updating AUR packages",
                     Stage::Flatpak => "Updating Flatpak apps",
@@ -263,6 +286,22 @@ impl Tracker {
                 self.finished.push((stage, code.trim().parse().unwrap_or(1)));
                 self.part = 1.0;
             }
+        }
+    }
+
+    /// update.sh: fetch, move to the new version, then new packages and the Rust apps it rebuilds
+    fn dots_line(&mut self, text: &str) {
+        if text.starts_with("Fetching from") {
+            self.set(0.05, "Fetching hyprdots");
+        } else if text.starts_with("Moving to") {
+            self.set(0.15, "Moving to the new hyprdots");
+        } else if text.starts_with("Update complete.") {
+            self.set(0.3, "Hyprdots updated, finishing up");
+        } else if text.starts_with("Installing new required packages") {
+            self.set(self.part.max(0.35), "Installing packages hyprdots now needs");
+        } else if let Some(m) = BUILDING.captures(text) {
+            let what = m[1].to_string();
+            self.set((self.part + 0.15).min(0.9), &format!("Rebuilding {what}"));
         }
     }
 
@@ -380,7 +419,7 @@ mod tests {
     use super::*;
 
     fn plan() -> Plan {
-        Plan { repo: 4, aur: 1, flatpak: 2 }
+        Plan { dots: 0, repo: 4, aur: 1, flatpak: 2 }
     }
 
     #[test]
@@ -441,7 +480,7 @@ mod tests {
     #[test]
     fn aur_packages_are_built_and_installed_one_by_one() {
         // paru installs each package straight after building it, and build dependencies on the way
-        let plan = Plan { repo: 0, aur: 2, flatpak: 1 };
+        let plan = Plan { dots: 0, repo: 0, aur: 2, flatpak: 1 };
         let mut t = Tracker::new(plan).with_aur_names(vec!["artcraft-launcher-bin".into(), "waybar-cava-git".into()]);
         let aur_share = 8.0 / 9.5;
         t.feed(b"\x1b]7777;stage=aur\x07\n:: Downloading PKGBUILDs...\n");
@@ -475,7 +514,7 @@ mod tests {
 
     #[test]
     fn the_script_runs_and_marks_each_part() {
-        let script = script(&Plan { repo: 0, aur: 2, flatpak: 1 });
+        let script = script(&Plan { dots: 0, repo: 0, aur: 2, flatpak: 1 });
         assert!(!script.contains("pacman -Syu"));
         assert!(script.contains("paru -Sua --noconfirm --skipreview --sudoloop"));
         assert!(script.contains("flatpak update -y"));
@@ -486,15 +525,57 @@ mod tests {
         );
         let out = std::process::Command::new("bash").args(["-c", &stubbed]).output().unwrap();
         assert_eq!(out.status.code(), Some(1));
-        let mut t = Tracker::new(Plan { repo: 0, aur: 2, flatpak: 1 });
+        let mut t = Tracker::new(Plan { dots: 0, repo: 0, aur: 2, flatpak: 1 });
         t.feed(&out.stdout);
         assert_eq!(t.finished, [(Stage::Aur, 1), (Stage::Flatpak, 0)]);
         assert_eq!(t.fraction(), 1.0);
     }
 
     #[test]
+    fn hyprdots_goes_first_and_its_failure_does_not_skip_the_aur() {
+        // a home whose ~/.config/hypr links into a repo, as the installer makes it; its update.sh fails
+        let root = std::env::temp_dir().join(format!("hyprdots-updates-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("repo/.config/hypr")).unwrap();
+        std::fs::create_dir_all(root.join("home/.config")).unwrap();
+        std::os::unix::fs::symlink(root.join("repo/.config/hypr"), root.join("home/.config/hypr")).unwrap();
+        std::fs::write(
+            root.join("repo/update.sh"),
+            "echo \"args $*\"; echo 'Fetching from origin...'; echo 'Moving to origin/main'; exit 3\n",
+        )
+        .unwrap();
+        let plan = Plan { dots: 2, repo: 0, aur: 1, flatpak: 0 };
+        let stubbed = format!("paru() {{ echo 'ran paru'; }}\n{}", script(&plan));
+        let out =
+            std::process::Command::new("bash").args(["-c", &stubbed]).env("HOME", root.join("home")).output().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("args origin main"), "{text}");
+        assert!(text.contains("ran paru"), "{text}");
+        assert!(text.find("Moving to").unwrap() < text.find("ran paru").unwrap());
+        assert_eq!(out.status.code(), Some(3));
+        let mut t = Tracker::new(plan);
+        t.feed(&out.stdout);
+        assert_eq!(t.finished, [(Stage::Dots, 3), (Stage::Aur, 0)]);
+        assert_eq!(t.failed(), Some((Stage::Dots, 3)));
+    }
+
+    #[test]
+    fn hyprdots_progress() {
+        let mut t = Tracker::new(Plan { dots: 5, repo: 1, aur: 0, flatpak: 0 });
+        t.feed(b"\x1b]7777;stage=dots\x07\nFetching from origin...\n");
+        assert_eq!(t.status(), "Fetching hyprdots");
+        t.feed(b"Update complete. Local branch 'main' now matches 'origin/main'.\n");
+        t.feed(b"Building the Updates window (Rust); the first build takes a few minutes...\n");
+        assert_eq!(t.status(), "Rebuilding Updates window");
+        assert!((t.fraction() - 3.0 / 4.0 * 0.45).abs() < 1e-9);
+        t.feed(b"\x1b]7777;done=dots:0\x07\n");
+        assert!((t.fraction() - 0.75).abs() < 1e-9);
+    }
+
+    #[test]
     fn only_planned_parts_count() {
-        let mut t = Tracker::new(Plan { repo: 0, aur: 0, flatpak: 3 });
+        let mut t = Tracker::new(Plan { dots: 0, repo: 0, aur: 0, flatpak: 3 });
         t.feed(b"\x1b]7777;stage=flatpak\x07\nUpdating 1/3\n");
         assert_eq!(t.fraction(), 0.0);
         t.feed(b"\x1b]7777;done=flatpak:0\x07\n");

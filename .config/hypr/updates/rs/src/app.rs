@@ -29,6 +29,7 @@ window.updates { background: var(--tray_solid); color: var(--tray_text); }
 .updates .summary { color: var(--tray_muted); font-size: 0.9em; }
 .updates .card { background: var(--tray_card); border-radius: 14px; padding: 6px 12px 10px 12px; }
 .updates .group { color: var(--tray_muted); font-size: 0.78em; font-weight: 700; letter-spacing: 1px; margin: 12px 0 4px 0; }
+.updates .group.dots { color: #9b59b6; }
 .updates .update { padding: 3px 0; }
 .updates button.review { padding: 0 6px; margin: 0 -6px; border-radius: 8px; font-weight: normal; }
 .updates button.review:hover { background: color-mix(in srgb, var(--tray_accent) 14%, transparent); }
@@ -448,11 +449,17 @@ impl Ui {
             if updates.is_empty() {
                 continue;
             }
-            let mut heading = format!("{} · {}", source.title().to_uppercase(), updates.len());
-            if source == Source::Aur {
-                heading += " · click one to see what it will build";
+            let heading = match (source, updates.len()) {
+                (Source::Hyprdots, 1) => "HYPRDOTS · 1 NEW CHANGE".to_string(),
+                (Source::Hyprdots, n) => format!("HYPRDOTS · {n} NEW CHANGES"),
+                (Source::Aur, n) => format!("AUR · {n} · click one to see what it will build"),
+                (_, n) => format!("{} · {n}", source.title().to_uppercase()),
+            };
+            let group = gtk::Label::builder().label(heading).xalign(0.0).css_classes(["group"]).build();
+            if source == Source::Hyprdots {
+                group.add_css_class("dots"); // purple, as on the bar
             }
-            self.list.append(&gtk::Label::builder().label(heading).xalign(0.0).css_classes(["group"]).build());
+            self.list.append(&group);
             for u in updates {
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
                 row.add_css_class("update");
@@ -516,8 +523,15 @@ impl Ui {
         }
         let (plan, aur_names) = {
             let c = self.check.borrow();
-            let plan =
-                Plan::new(c.count(Source::Official), c.official_failed, c.count(Source::Aur), c.count(Source::Flatpak));
+            let plan = Plan {
+                dots: c.count(Source::Hyprdots),
+                ..Plan::new(
+                    c.count(Source::Official),
+                    c.official_failed,
+                    c.count(Source::Aur),
+                    c.count(Source::Flatpak),
+                )
+            };
             let names = c.updates.iter().filter(|u| u.source == Source::Aur).map(|u| u.name.clone()).collect();
             (plan, names)
         };
@@ -729,6 +743,7 @@ impl Ui {
             }
             failed => {
                 let part = match failed.map(|(s, _)| s) {
+                    Some(progress::Stage::Dots) => "Hyprdots did not update",
                     Some(progress::Stage::Repo) => "The official packages did not update",
                     Some(progress::Stage::Aur) => "The AUR packages did not all update",
                     Some(progress::Stage::Flatpak) => "The Flatpak apps did not all update",

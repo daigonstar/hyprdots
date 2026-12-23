@@ -8,4 +8,5 @@ bin="${HYPRDOTS_LIB:-$HOME/.local/lib/hyprdots}/hyprdots-updates"
 if [[ -x "$bin" ]]; then
     exec env -u LD_PRELOAD "$bin" "$@"
 fi
-exec ghostty -e bash -c 'paru -Syu && flatpak update; pkill -RTMIN+8 waybar; read -rp "Done. Press Enter to close."'
+# Hyprdots first (update.sh, as the window does), then the packages
+exec ghostty -e bash -c 'bash "$(readlink -f ~/.config/hypr)/../../update.sh" origin main; paru -Syu && flatpak update; pkill -RTMIN+8 waybar; read -rp "Done. Press Enter to close."'
