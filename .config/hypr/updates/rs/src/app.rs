@@ -5,13 +5,14 @@
 
 use crate::check::{self, Check, Source};
 use crate::progress::{self, Plan, Tracker};
-use crate::schedule;
+use crate::{askpass, review, schedule};
 use gtk::{gdk, gio, glib, pango, prelude::*};
 use hyprdots_common::{paths, theme};
 use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
@@ -28,13 +29,18 @@ window.updates { background: var(--tray_solid); color: var(--tray_text); }
 .updates .summary { color: var(--tray_muted); font-size: 0.9em; }
 .updates .card { background: var(--tray_card); border-radius: 14px; padding: 6px 12px 10px 12px; }
 .updates .group { color: var(--tray_muted); font-size: 0.78em; font-weight: 700; letter-spacing: 1px; margin: 12px 0 4px 0; }
+.updates .group.dots { color: #9b59b6; }
 .updates .update { padding: 3px 0; }
+.updates button.review { padding: 0 6px; margin: 0 -6px; border-radius: 8px; font-weight: normal; }
+.updates button.review:hover { background: color-mix(in srgb, var(--tray_accent) 14%, transparent); }
 .updates .version { color: var(--tray_muted); font-family: monospace; font-size: 0.9em; }
 .updates .tag { background: color-mix(in srgb, var(--tray_attention) 35%, transparent); border-radius: 6px;
                 padding: 0 6px; font-size: 0.75em; font-weight: 600; }
 .updates .empty { color: var(--tray_muted); font-size: 1.1em; margin: 36px 20px; }
 .updates .error { color: var(--tray_attention); font-size: 0.9em; margin-top: 8px; }
-.updates progressbar trough { min-height: 10px; border-radius: 6px; background: var(--tray_card); }
+.updates progressbar { margin: 0; padding: 0; }
+.updates progressbar trough, .updates progressbar trough.empty { min-height: 10px; margin: 0; border-radius: 6px;
+                                                                 background: var(--tray_card); }
 .updates progressbar progress { min-height: 10px; border-radius: 6px; background: var(--tray_accent); }
 .updates .status { font-weight: 600; }
 .updates .status.attention { color: var(--tray_attention); }
@@ -43,12 +49,19 @@ window.updates { background: var(--tray_solid); color: var(--tray_text); }
 .updates .scheduled { background: color-mix(in srgb, var(--tray_accent) 18%, transparent); border-radius: 10px; padding: 4px 4px 4px 12px; }
 .updates .terminal { border-radius: 10px; padding: 8px; }
 .updates expander title { color: var(--tray_muted); }
+.updates .password { background: color-mix(in srgb, var(--tray_accent) 16%, transparent); border-radius: 14px;
+                     padding: 12px; margin-bottom: 4px; }
 ";
 
 const TOUCH_CSS: &str = "
 .updates button { min-height: 44px; min-width: 44px; }
 .updates .update { padding: 8px 0; }
 ";
+
+pub fn cache_dir() -> PathBuf {
+    let cache = std::env::var_os("XDG_CACHE_HOME").filter(|c| !c.is_empty()).map(PathBuf::from);
+    cache.unwrap_or_else(|| home().join(".cache")).join("hyprdots")
+}
 
 pub fn home() -> PathBuf {
     paths::home()
@@ -65,6 +78,9 @@ struct Run {
     pty: vte::Pty,
     master: Rc<File>,
     size: (i64, i64),
+    /// Where sudo asks the window for the password, and the watch on it. None if it could not be set up: then sudo
+    /// asks in the terminal, as it would anyway.
+    askpass: Option<(askpass::Server, glib::SourceId)>,
 }
 
 struct Ui {
@@ -96,6 +112,12 @@ struct Ui {
     start_after_check: Cell<bool>,
     run: RefCell<Option<Run>>,
     ask: RefCell<Option<glib::SourceId>>,
+    // the password card
+    password: gtk::Revealer,
+    password_label: gtk::Label,
+    password_entry: gtk::PasswordEntry,
+    /// The sudo waiting for the password
+    password_for: RefCell<Option<UnixStream>>,
 }
 
 pub fn run() -> glib::ExitCode {
@@ -184,8 +206,27 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     let bar = gtk::ProgressBar::new();
     progress_box.append(&status_row);
     progress_box.append(&bar);
-    let progress = gtk::Revealer::builder().child(&progress_box).reveal_child(false).build();
+    progress_box.set_valign(gtk::Align::Start);
+    let progress = gtk::Revealer::builder().child(&progress_box).valign(gtk::Align::Start).reveal_child(false).build();
     body.append(&progress);
+
+    // The password, when sudo asks for it
+    let password_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    password_box.add_css_class("password");
+    let password_label = gtk::Label::builder().xalign(0.0).ellipsize(pango::EllipsizeMode::End).build();
+    let password_entry = gtk::PasswordEntry::builder().show_peek_icon(true).hexpand(true).build();
+    password_entry.set_placeholder_text(Some("Password"));
+    let password_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let password_cancel = gtk::Button::builder().label("Cancel").build();
+    let password_ok = gtk::Button::builder().label("Continue").css_classes(["suggested-action"]).build();
+    password_row.append(&gtk::Image::from_icon_name("dialog-password-symbolic"));
+    password_row.append(&password_entry);
+    password_row.append(&password_cancel);
+    password_row.append(&password_ok);
+    password_box.append(&password_label);
+    password_box.append(&password_row);
+    let password = gtk::Revealer::builder().child(&password_box).reveal_child(false).build();
+    body.append(&password);
 
     // The terminal drop-down
     let terminal = vte::Terminal::builder().hexpand(true).height_request(260).css_classes(["terminal"]).build();
@@ -252,8 +293,18 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         start_after_check: Cell::new(false),
         run: RefCell::new(None),
         ask: RefCell::new(None),
+        password,
+        password_label,
+        password_entry,
+        password_for: RefCell::new(None),
     });
 
+    let u = ui.clone();
+    password_ok.connect_clicked(move |_| u.give_password());
+    let u = ui.clone();
+    ui.password_entry.connect_activate(move |_| u.give_password());
+    let u = ui.clone();
+    password_cancel.connect_clicked(move |_| u.refuse_password());
     let u = ui.clone();
     ui.refresh_btn.connect_clicked(move |_| u.refresh());
     let u = ui.clone();
@@ -381,17 +432,13 @@ impl Ui {
         });
     }
 
-    fn show_check(&self, check: Check) {
+    fn show_check(self: &Rc<Self>, check: Check) {
         while let Some(child) = self.list.first_child() {
             self.list.remove(&child);
         }
         let n = check.updates.len();
         let now = glib::DateTime::now_local().ok().and_then(|t| t.format("%H:%M").ok()).unwrap_or_default();
-        self.subtitle.set_text(&match n {
-            0 => format!("Up to date · checked {now}"),
-            1 => format!("1 update · checked {now}"),
-            _ => format!("{n} updates · checked {now}"),
-        });
+        self.subtitle.set_text(&format!("{} · checked {now}", check.summary()));
         if n == 0 && check.errors.is_empty() {
             self.list.append(
                 &gtk::Label::builder().label("Everything is up to date").vexpand(true).css_classes(["empty"]).build(),
@@ -402,8 +449,17 @@ impl Ui {
             if updates.is_empty() {
                 continue;
             }
-            let heading = format!("{} · {}", source.title().to_uppercase(), updates.len());
-            self.list.append(&gtk::Label::builder().label(heading).xalign(0.0).css_classes(["group"]).build());
+            let heading = match (source, updates.len()) {
+                (Source::Hyprdots, 1) => "HYPRDOTS · 1 NEW CHANGE".to_string(),
+                (Source::Hyprdots, n) => format!("HYPRDOTS · {n} NEW CHANGES"),
+                (Source::Aur, n) => format!("AUR · {n} · click one to see what it will build"),
+                (_, n) => format!("{} · {n}", source.title().to_uppercase()),
+            };
+            let group = gtk::Label::builder().label(heading).xalign(0.0).css_classes(["group"]).build();
+            if source == Source::Hyprdots {
+                group.add_css_class("dots"); // purple, as on the bar
+            }
+            self.list.append(&group);
             for u in updates {
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
                 row.add_css_class("update");
@@ -413,7 +469,8 @@ impl Ui {
                         .xalign(0.0)
                         .hexpand(true)
                         .ellipsize(pango::EllipsizeMode::End)
-                        .selectable(true)
+                        // a selectable name would take the click from an AUR row
+                        .selectable(source != Source::Aur)
                         .build(),
                 );
                 if u.needs_restart() {
@@ -421,7 +478,7 @@ impl Ui {
                     tag.set_tooltip_text(Some("Takes a restart to be in use"));
                     row.append(&tag);
                 }
-                let version = if u.old.is_empty() { u.new.clone() } else { format!("{}  →  {}", u.old, u.new) };
+                let version = u.version_label();
                 row.append(
                     &gtk::Label::builder()
                         .label(version)
@@ -431,13 +488,26 @@ impl Ui {
                         .css_classes(["version"])
                         .build(),
                 );
-                self.list.append(&row);
+                if source == Source::Aur {
+                    // what it will build, in the terminal, before Update now builds it without asking
+                    let button = gtk::Button::builder()
+                        .child(&row)
+                        .css_classes(["flat", "review"])
+                        .tooltip_text("See what changed in its build files")
+                        .build();
+                    let (ui, name, old, new) = (self.clone(), u.name.clone(), u.old.clone(), u.new.clone());
+                    button.connect_clicked(move |_| ui.show_build_files(&name, &old, &new));
+                    self.list.append(&button);
+                } else {
+                    self.list.append(&row);
+                }
             }
         }
         for e in &check.errors {
             self.list.append(&gtk::Label::builder().label(e).xalign(0.0).wrap(true).css_classes(["error"]).build());
         }
-        self.update_btn.set_sensitive(n > 0);
+        // a failed official check may hide updates, so Update now still runs pacman then
+        self.update_btn.set_sensitive(n > 0 || check.official_failed);
         *self.check.borrow_mut() = check;
     }
 
@@ -451,9 +521,19 @@ impl Ui {
             self.show_status("Checking for updates first…", false);
             return;
         }
-        let plan = {
+        let (plan, aur_names) = {
             let c = self.check.borrow();
-            Plan { repo: c.count(Source::Official), aur: c.count(Source::Aur), flatpak: c.count(Source::Flatpak) }
+            let plan = Plan {
+                dots: c.count(Source::Hyprdots),
+                ..Plan::new(
+                    c.count(Source::Official),
+                    c.official_failed,
+                    c.count(Source::Aur),
+                    c.count(Source::Flatpak),
+                )
+            };
+            let names = c.updates.iter().filter(|u| u.source == Source::Aur).map(|u| u.name.clone()).collect();
+            (plan, names)
         };
         if plan.stages().is_empty() {
             self.show_status("Nothing to update", false);
@@ -495,12 +575,50 @@ impl Ui {
             },
         );
 
+        // sudo asks the window for the password (askpass.rs)
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let askpass = match (askpass::Server::new(&runtime), std::env::current_exe()) {
+            (Ok(server), Ok(exe)) => {
+                let ui = self.clone();
+                let watch =
+                    glib_unix::unix_fd_add_local(server.listener.as_raw_fd(), glib::IOCondition::IN, move |_, _| {
+                        loop {
+                            // the borrow ends before the card opens
+                            let stream = ui
+                                .run
+                                .borrow()
+                                .as_ref()
+                                .and_then(|r| r.askpass.as_ref())
+                                .and_then(|(server, _)| server.listener.accept().ok().map(|(s, _)| s));
+                            match stream {
+                                Some(stream) => ui.ask_password(stream),
+                                None => break,
+                            }
+                        }
+                        glib::ControlFlow::Continue
+                    });
+                Some((server, watch, exe))
+            }
+            (Err(e), _) | (_, Err(e)) => {
+                eprintln!("updates: sudo will ask in the terminal: {e}");
+                None
+            }
+        };
         let mut env: Vec<String> = std::env::vars()
-            .filter(|(k, _)| !matches!(k.as_str(), "LD_PRELOAD" | "TERM" | "COLORTERM" | "COLUMNS" | "LINES"))
+            .filter(|(k, _)| {
+                !matches!(k.as_str(), "LD_PRELOAD" | "TERM" | "COLORTERM" | "COLUMNS" | "LINES" | "SUDO_ASKPASS")
+                    && !(askpass.is_some() && k == "PATH")
+            })
             .map(|(k, v)| format!("{k}={v}"))
             .collect();
         env.push("TERM=xterm-256color".into());
         env.push("COLORTERM=truecolor".into());
+        if let Some((server, _, exe)) = &askpass {
+            let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin".into());
+            env.push(format!("PATH={}:{path}", server.bin_dir().display()));
+            env.push(format!("SUDO_ASKPASS={}", exe.display()));
+            env.push(format!("{}={}", askpass::ENV, server.socket().display()));
+        }
         let env: Vec<&str> = env.iter().map(String::as_str).collect();
         let script = progress::script(&plan);
         let ui = self.clone();
@@ -529,7 +647,13 @@ impl Ui {
             },
         );
 
-        *self.run.borrow_mut() = Some(Run { tracker: Tracker::new(plan), pty, master, size });
+        *self.run.borrow_mut() = Some(Run {
+            tracker: Tracker::new(plan).with_aur_names(aur_names),
+            pty,
+            master,
+            size,
+            askpass: askpass.map(|(server, watch, _)| (server, watch)),
+        });
         self.update_btn.set_sensitive(false);
         self.update_btn.set_label("Updating…");
         self.refresh_btn.set_sensitive(false);
@@ -588,10 +712,18 @@ impl Ui {
     }
 
     fn finished(self: &Rc<Self>, wait_status: i32) {
-        let Some(run) = self.run.borrow_mut().take() else { return };
+        let Some(mut run) = self.run.borrow_mut().take() else { return };
         if let Some(id) = self.ask.borrow_mut().take() {
             id.remove();
         }
+        // the watch goes before its socket does; the folder goes with the server
+        if let Some((server, watch)) = run.askpass.take() {
+            watch.remove();
+            drop(server);
+        }
+        self.password_for.borrow_mut().take();
+        self.password_entry.set_text("");
+        self.password.set_reveal_child(false);
         // A wait status: the exit code, or 128 + the signal that stopped it
         let code = if wait_status & 0x7f == 0 { (wait_status >> 8) & 0xff } else { 128 + (wait_status & 0x7f) };
         let restart = run.tracker.changed.iter().any(|p| check::is_core(p));
@@ -611,6 +743,7 @@ impl Ui {
             }
             failed => {
                 let part = match failed.map(|(s, _)| s) {
+                    Some(progress::Stage::Dots) => "Hyprdots did not update",
                     Some(progress::Stage::Repo) => "The official packages did not update",
                     Some(progress::Stage::Aur) => "The AUR packages did not all update",
                     Some(progress::Stage::Flatpak) => "The Flatpak apps did not all update",
@@ -624,6 +757,77 @@ impl Ui {
             }
         }
         self.refresh();
+    }
+
+    /// An AUR update's build files, and what changed in them, in the terminal. Not while an update is using it.
+    fn show_build_files(self: &Rc<Self>, name: &str, old: &str, new: &str) {
+        if self.running() {
+            return;
+        }
+        self.terminal.reset(true, true);
+        self.terminal.feed(&review::for_terminal(&format!("Fetching the build files for {name}…\n")));
+        self.expander.set_expanded(true);
+        let (ui, name, old, new) = (self.clone(), name.to_string(), old.to_string(), new.to_string());
+        glib::spawn_future_local(async move {
+            let text = gio::spawn_blocking(move || review::build_files(&name, &old, &new))
+                .await
+                .unwrap_or_else(|_| "Could not read its build files.\n".into());
+            // an update started meanwhile has the terminal now
+            if ui.running() {
+                return;
+            }
+            ui.terminal.reset(true, true);
+            ui.terminal.feed(&review::for_terminal(&text));
+            // from the top: the terminal follows the end, so scroll back up once it has laid the text out
+            let ui = ui.clone();
+            glib::timeout_add_local_once(Duration::from_millis(60), move || {
+                if let Some(adj) = ui.terminal.vadjustment()
+                    && !ui.running()
+                {
+                    adj.set_value(adj.lower());
+                }
+            });
+        });
+    }
+
+    /// sudo wants the password: the card opens, and the window comes forward
+    fn ask_password(self: &Rc<Self>, stream: UnixStream) {
+        let prompt = askpass::read_prompt(&stream);
+        // sudo says "Sorry, try again." in the terminal before asking again; asked again without it (a later sudo
+        // whose remembered password ran out) is not a wrong password
+        let wrong = self.run.borrow_mut().as_mut().is_some_and(|r| r.tracker.take_wrong_password());
+        let text = if wrong {
+            "That password did not work. Try again.".to_string()
+        } else if prompt.to_lowercase().contains("password") {
+            "Your password, to install the updates".to_string()
+        } else {
+            prompt
+        };
+        self.password_label.set_text(&text);
+        *self.password_for.borrow_mut() = Some(stream);
+        self.password.set_reveal_child(true);
+        self.show_status("Waiting for your password", true);
+        self.win.present();
+        self.password_entry.grab_focus();
+        if !self.win.is_active() {
+            self.notify("The update needs your password", "Enter it in the Updates window.");
+        }
+    }
+
+    fn give_password(&self) {
+        let Some(stream) = self.password_for.borrow_mut().take() else { return };
+        let text = self.password_entry.text();
+        self.password_entry.set_text("");
+        askpass::answer(stream, &text);
+        self.password.set_reveal_child(false);
+        self.show_status("Starting", false);
+    }
+
+    /// Cancel: sudo hears nothing and gives up, and the update stops there
+    fn refuse_password(&self) {
+        self.password_for.borrow_mut().take();
+        self.password_entry.set_text("");
+        self.password.set_reveal_child(false);
     }
 
     /// Buttons back as they are when nothing is running

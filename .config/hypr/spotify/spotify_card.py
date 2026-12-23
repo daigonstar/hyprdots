@@ -297,7 +297,7 @@ class SpotifyCard(Gtk.Window):
             addr = next((c.get("address") for c in clients
                          if "spotify" in str(c.get("class") or "").casefold()), None)
             if addr:
-                subprocess.Popen(["hyprctl", "dispatch", "focuswindow", f"address:{addr}"],
+                subprocess.Popen(["hyprctl", "dispatch", f'hl.dsp.focus({{ window = "address:{addr}" }})'],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             elif shutil.which("spotify"):
                 subprocess.Popen(["spotify"], start_new_session=True,
