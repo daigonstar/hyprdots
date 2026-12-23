@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 hyprdots-common = { path = "../../common/rs" }
-fancy-regex = "0.20.1"
+fancy-regex = "0.21.0"
 glib-unix = "0.22"
 gtk = { version = "0.11.5", package = "gtk4", features = ["v4_12"] }
 gtk4-layer-shell = "0.9.0"
